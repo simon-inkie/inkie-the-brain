@@ -2,11 +2,13 @@ import { closeSync } from 'node:fs';
 import { open, type FileHandle } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { resolveWorkspaceRead, resolveWorkspaceWrite, type Workspace } from './workspace.js';
-import { readHeldSync, openHeldSync, revalidateHeld, listHeldSync, atomicDerivedSync } from './workspace-fs.js';
+import { readHeldSync, openHeldSync, revalidateHeld, listHeldSync, atomicDerivedSync, type Authorise } from './workspace-fs.js';
 /** Return a retained async descriptor; reacquisition uses the checked descriptor,
  * never the original pathname. Revalidate the original request after acquisition. */
 export async function openWorkspaceRead(ws:Workspace,requested:string,directory=false):Promise<FileHandle> {
-  const original=resolve(ws.root,requested); const authorise=(p:string)=>resolveWorkspaceRead(ws,p);
+  return openHeldRead(resolve(ws.root,requested),p=>resolveWorkspaceRead(ws,p),directory);
+}
+export async function openHeldRead(original: string, authorise: Authorise, directory = false): Promise<FileHandle> {
   const {fd,target}=openHeldSync(original,authorise,directory);
   try {
     const handle=await open(`/proc/self/fd/${fd}`, 'r');

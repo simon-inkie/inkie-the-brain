@@ -1,8 +1,9 @@
 import { readFile } from "fs/promises";
-import { extname } from "path";
 import { GoogleGenAI } from "@google/genai";
 import { config } from "../config.js";
 import { isDryRun, dryRunVector, chargeTick } from "./gate.js";
+import { getMimeType } from "./workspace-media.js";
+export { getMimeType } from "./workspace-media.js";
 
 let ai: GoogleGenAI | null = null;
 
@@ -13,25 +14,6 @@ function getClient(): GoogleGenAI {
     ai = new GoogleGenAI({ apiKey });
   }
   return ai;
-}
-
-const MIME_TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".pdf": "application/pdf",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-  ".m4a": "audio/mp4",
-  ".ogg": "audio/ogg",
-  ".webm": "audio/webm",
-};
-
-export function getMimeType(filePath: string): string {
-  const ext = extname(filePath).toLowerCase();
-  return MIME_TYPES[ext] ?? "application/octet-stream";
 }
 
 // Asset embed cost estimate: ~$0.0001 per call (Gemini multimodal pricing).

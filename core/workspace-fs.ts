@@ -63,7 +63,7 @@ export function revalidateHeld(fd: number, target: string, requested: string, au
       !sameIdentity(st, lstatSync(target))) fail('WORKSPACE_IDENTITY_CHANGED', 'held target or original authorisation changed');
   return st;
 }
-export function openHeldSync(requested: string, authorise: Authorise, directory = false): { fd: number; target: string } {
+export function openHeldSync(requested: string, authorise: Authorise, directory: boolean | 'either' = false): { fd: number; target: string } {
   assertWorkspacePlatform();
   const target = authorise(requested);
   let fd = openSync('/', constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -71,11 +71,11 @@ export function openHeldSync(requested: string, authorise: Authorise, directory 
     const parts = target.split('/').filter(Boolean);
     for (let i = 0; i < parts.length; i++) {
       const next = openSync(`/proc/self/fd/${fd}/${parts[i]}`, constants.O_RDONLY | constants.O_NOFOLLOW |
-        constants.O_NONBLOCK | (i < parts.length - 1 || directory ? constants.O_DIRECTORY : 0));
+        constants.O_NONBLOCK | (i < parts.length - 1 || directory === true ? constants.O_DIRECTORY : 0));
       const old = fd; fd = next; closeSync(old);
     }
     const st = revalidateHeld(fd, target, requested, authorise);
-    if (directory ? !st.isDirectory() : !st.isFile()) fail('WORKSPACE_FILE_TYPE', 'expected a regular file or directory');
+    if (!(directory !== false && st.isDirectory()) && !(directory !== true && st.isFile())) fail('WORKSPACE_FILE_TYPE', 'expected a regular file or directory');
     return { fd, target };
   } catch (e) { closeSync(fd); throw e; }
 }
