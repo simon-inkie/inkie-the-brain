@@ -296,7 +296,11 @@ For a downstream install (another project's setup script, a dependency checkout 
 scripts/install.sh --settings ~/.claude/settings.json --agent my-agent --link /path/to/worktree
 ```
 
-It runs `pnpm install --frozen-lockfile` and `pnpm build` (skip with `--skip-build`), merges the hooks, then creates or repairs the silo. `--dry-run` reports the hook changes and writes nothing.
+In a checkout, the script runs `pnpm install --frozen-lockfile` and `pnpm build` unless you pass `--skip-build`. From the built package it uses the packaged files directly. It merges the hooks, then creates or repairs the requested silo. `--dry-run` reports the hook changes and writes nothing.
+
+`pnpm build` puts the standalone CLI, watcher and Claude installer in `dist/`. To move them to a machine without the checkout, install the built package's declared dependencies in the extracted package and run its `scripts/install-global.sh`. It links the built launcher into `~/.local/bin` by default. Pass `--prefix DIR` to link it into `DIR/bin`. Keep the extracted package at its installed location. Node 22+ and Bash are required. The memory tools use `jq`, and the SessionStart scripts use `python3`.
+
+Use `the-brain index` for the full legacy index and `the-brain reindex --plan` for an offline workspace plan with `WORKSPACE_ROOT` set. The compatibility entry `scripts/index-all.sh` selects those same commands. `the-brain health` reports workspace status with `WORKSPACE_ROOT` set.
 
 **Hook merge** (`scripts/install-hooks.mjs`). Adds `UserPromptSubmit`, `Stop` and `PreCompact` (`auto` and `manual`) to the target `settings.json`. Other settings and other hooks, including other hooks on the same event, are left alone. An entry from an earlier install is recognised by the tail of its command (`claude-code/bin/<script>.sh`), so a moved or renamed checkout has its path rewritten rather than duplicated. The original file is kept once as `settings.json.the-brain.bak`. A file that is not valid JSON is never written.
 
@@ -334,7 +338,7 @@ For a CLI with other flags, set `BRAIN_MODEL_ARGS`, `BRAIN_MODEL_FLAG` and `BRAI
 - **Blue-green transcript rebuilds.** To rebuild the messages collection without downtime: index into a fresh collection with `BRAIN_MESSAGES_COLLECTION=io-messages-v2` and `BRAIN_MESSAGE_INDEX_STATE` pointing somewhere new, then cut over with `scripts/blue-green-swap.sh --new io-messages-v2`. The script is verify-before-destroy: it refuses to drop the old collection unless the new one exists and clears a minimum point count, and without `--confirm` it is a dry run that changes nothing. Always dry-run first.
 - **Snapshots.** `scripts/snapshot-qdrant.sh` plus the matching systemd `.service` and `.timer` units. `scripts/install-timer.sh [--root DIR]` renders the units with your checkout's path, so the checkout can have any name and live anywhere.
 - **Daemon.** `pnpm watch` runs the file watcher for live re-indexing. Two further watchers are opt-in through `BRAIN_WATCH_EXTRAS` (a comma list, or `all`): `media-filer` (OpenClaw inbound media) and `poke-agy`. Neither starts by default. `poke-agy` wakes dormant agy-runtime agents in tmux when a new inbox message arrives; it only considers agents whose `.runtime` file reads `agy`, and it expects the tmux session to be named `agents`. On any other session name it finds no window and silently does nothing.
-- **Watcher as a service.** `scripts/install-watcher.sh [--root DIR] [--extras LIST]` writes a systemd user unit for a checkout at any path and enables it. Extras are off unless named.
+- **Watcher as a service.** `scripts/install-watcher.sh [--root DIR] [--extras LIST]` writes and enables a systemd user unit for the built watcher. Use `--no-enable` to write only the unit. Extras are off unless named.
 - **Gates.** `pnpm check:leaks`, `pnpm check:leaks:self-test` and `pnpm check:licence` guard the published surface. The self-test proves every rule still fires; run it whenever you touch the rule set.
 
 ---

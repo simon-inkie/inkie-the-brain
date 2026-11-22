@@ -7,6 +7,10 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BRAIN_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+if [[ "${WORKSPACE_ROOT:-}" =~ [^[:space:]] ]]; then
+  cd "$BRAIN_ROOT" || exit 1
+  TSX_DISABLE_CACHE=1 exec node --import tsx cli/index.ts health "$@"
+fi
 HOME_DIR="$HOME"
 
 # Overridable so a deployment that renamed its container or its systemd unit

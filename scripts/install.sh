@@ -23,6 +23,7 @@
 set -euo pipefail
 
 ROOT="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_ROOT="$ROOT/dist"
 SETTINGS="${HOME}/.claude/settings.json"
 AGENT=""
 LINK=""
@@ -55,7 +56,7 @@ SETTINGS="$(abspath "$SETTINGS")"
 
 cd "$ROOT"
 
-if [ "$SKIP_BUILD" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+if [ "$APP_ROOT" != "$ROOT" ] && [ "$SKIP_BUILD" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
     command -v pnpm >/dev/null 2>&1 || die 2 "pnpm not found (see QUICKSTART prerequisites)"
     echo "install: pnpm install"
     pnpm install --frozen-lockfile >&2 || die 2 "pnpm install failed"
@@ -64,16 +65,14 @@ if [ "$SKIP_BUILD" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
 fi
 
 echo "install: wiring hooks into $SETTINGS"
-HOOK_ARGS=(--settings "$SETTINGS")
+HOOK_ARGS=(--settings "$SETTINGS" --dist "$APP_ROOT/claude-code")
 [ "$DRY_RUN" -eq 1 ] && HOOK_ARGS+=(--dry-run)
 node "$ROOT/scripts/install-hooks.mjs" "${HOOK_ARGS[@]}"
 
 if [ -n "$AGENT" ] && [ "$DRY_RUN" -eq 0 ]; then
-    TSX="$ROOT/node_modules/.bin/tsx"
-    [ -x "$TSX" ] || die 2 "tsx not found at $TSX; run pnpm install (or drop --skip-build)"
     INIT_ARGS=(agent init "$AGENT")
     [ -n "$LINK" ] && INIT_ARGS+=(--link "$LINK")
-    "$TSX" "$ROOT/cli/index.ts" "${INIT_ARGS[@]}" </dev/null
+    "$ROOT/bin/the-brain" "${INIT_ARGS[@]}" </dev/null
 fi
 
 echo "install: done"

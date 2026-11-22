@@ -17,7 +17,7 @@ import {
 import { attributeWorkspaceSession, discoverWorkspaceSessions, type WorkspaceSession } from './workspace-sessions.js';
 import { hasWorkspaceCheckpoint, type WorkspaceAcceptedBoundary } from './workspace-state.js';
 
-const MAX_SESSION_BYTES = 16 * 1024 * 1024;
+export const MAX_SESSION_BYTES = 16 * 1024 * 1024;
 const MAX_CHUNK_CHARS = 8000;
 const CODEX_ROLLOUT = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 
@@ -73,7 +73,7 @@ function* claudeMessages(records: ReturnType<typeof readRecords>): Generator<Cla
   }
 }
 
-function planSession(
+export function planSession(
   ws: Workspace, root: SessionRoot, session: WorkspaceSession, collection: string, bytes: Buffer,
 ): WorkspaceSourceWork {
   const { agentName, sessionId, sourceKey: source } = session;

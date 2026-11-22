@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # install-watcher.sh: install the file watcher as a systemd user service for
-# a checkout at any path. Idempotent: re-running rewrites the unit and
+# a built checkout or standalone package. Idempotent: re-running rewrites the unit and
 # restarts nothing unless the unit changed.
 #
 #   scripts/install-watcher.sh [--root DIR] [--extras LIST] [--unit-dir DIR]
 #                              [--no-enable] [--uninstall]
 #
-#   --root DIR      checkout to run (default: the checkout this script is in)
+#   --root DIR      built checkout or standalone package to run (default: this installation)
 #   --extras LIST   opt-in watchers: media-filer, poke-agy, all (default none)
 #   --unit-dir DIR  where to write the unit (default ~/.config/systemd/user)
 #   --no-enable     write the unit only; do not call systemctl
 #   --uninstall     stop, disable and remove the unit
 #
-# Exit codes: 0 ok, 1 bad arguments, 2 prerequisite missing (checkout, pnpm).
+# Exit codes: 0 ok, 1 bad arguments, 2 prerequisite missing (build, Node).
 
 set -euo pipefail
 
@@ -51,12 +51,15 @@ if [ "$UNINSTALL" -eq 1 ]; then
     exit 0
 fi
 
-[ -d "$ROOT" ] && [ -f "$ROOT/daemon/watcher.ts" ] || die 2 "$ROOT is not a the-brain checkout (no daemon/watcher.ts)"
+[ -d "$ROOT" ] || die 2 "installation directory missing: $ROOT"
 ROOT="$(cd -P "$ROOT" && pwd)"
-PNPM="$(command -v pnpm || true)"
-check_unit_path "$ROOT" || die 1 "checkout path contains a quote, backslash or newline: $ROOT"
-[ -n "$PNPM" ] || die 2 "pnpm not found on PATH"
-check_unit_path "$PNPM" || die 1 "pnpm path contains a quote, backslash or newline: $PNPM"
+check_unit_path "$ROOT" || die 1 "installation path contains a quote, backslash or newline: $ROOT"
+APP_ROOT="$ROOT/dist"
+WATCHER="$APP_ROOT/daemon/watcher.js"
+[ -f "$WATCHER" ] && [ ! -L "$WATCHER" ] || die 2 "built watcher missing or invalid at $WATCHER"
+NODE="$(command -v node || true)"
+[ -n "$NODE" ] || die 2 "node not found on PATH (Node 22+ required)"
+check_unit_path "$NODE" || die 1 "Node path contains a quote, backslash or newline: $NODE"
 
 case "$EXTRAS" in
     ""|none|all|media-filer|poke-agy|media-filer,poke-agy|poke-agy,media-filer) ;;
@@ -66,7 +69,7 @@ esac
 
 mkdir -p "$UNIT_DIR"
 NEW="$(render_unit "$SELF_DIR/the-brain-watcher.service" \
-    "BRAIN_ROOT=$ROOT" "PNPM=$PNPM" "WATCH_EXTRAS=$EXTRAS")"
+    "BRAIN_ROOT=$ROOT" "NODE=$NODE" "WATCHER=$WATCHER" "WATCH_EXTRAS=$EXTRAS")"
 
 CHANGED=1
 if [ -f "$UNIT_DIR/$UNIT" ] && [ "$(cat "$UNIT_DIR/$UNIT")" = "$NEW" ]; then

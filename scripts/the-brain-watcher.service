@@ -19,7 +19,7 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=@BRAIN_ROOT@
-ExecStart="@PNPM@" watch
+ExecStart="@NODE@" "@WATCHER@"
 Restart=on-failure
 RestartSec=5
 # Optional watchers beyond the main file watcher: media-filer, poke-agy, all.

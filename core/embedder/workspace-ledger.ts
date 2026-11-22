@@ -1,12 +1,12 @@
 import {
   closeSync, constants, fstatSync, lstatSync, openSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import {
   assertWorkspaceStoreTarget, matchesWorkspaceStoreTarget, type WorkspaceStoreTarget,
 } from '../workspace-collection.js';
 import {
-  atomicDerivedSync, canonicalLoose, entryExists, fail, openHeldSync, readHeldFileSync, revalidateHeld,
+  atomicDerivedSync, canonicalLoose, createDerivedSync, entryExists, fail, openHeldSync, readHeldFileSync, revalidateHeld,
   sameIdentity, WorkspaceError, type Authorise,
 } from '../workspace-fs.js';
 import {
@@ -174,6 +174,31 @@ function withReservation<T>(ws: Workspace, writer: WorkspaceWriterLock, fn: (loc
   }
   lock.release();
   return result;
+}
+
+/** Allocate only on an explicit operator request with the writer already held. */
+export function provisionWorkspaceLedger(
+  ws: Workspace, target: WorkspaceStoreTarget, writer: WorkspaceWriterLock,
+): WorkspaceSpendLedger {
+  assertWorkspaceStoreTarget(target);
+  const ledger: WorkspaceSpendLedger = {
+    schemaVersion: 1,
+    workspaceId: ws.workspaceId,
+    storeTarget: { qdrantUrl: target.qdrantUrl, collections: target.collections },
+    days: {},
+  };
+  const path = ledgerPath(ws);
+  return withReservation(ws, writer, lock => {
+    createDerivedSync(path, encode(ledger), requested => {
+      lock.assertOwned();
+      if (resolve(requested) !== path || dirname(path) !== ws.indexDir ||
+          resolveWorkspaceWrite(ws, ws.indexDir, { within: ws.paths.local }) !== ws.indexDir) {
+        fail('WORKSPACE_LEDGER_PATH_INVALID', 'ledger path must remain within its canonical index directory');
+      }
+      return path;
+    });
+    return ledger;
+  });
 }
 
 function utcDay(now: Date): string {

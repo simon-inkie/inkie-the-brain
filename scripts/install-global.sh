@@ -1,28 +1,26 @@
 #!/usr/bin/env bash
-# install-global.sh — symlink bin/the-brain into ~/.local/bin/ so
-# `the-brain` works from any directory.
-#
-# Idempotent — re-running is safe (prints "already current" if the
-# symlink already points at our bin).
-#
-# Target platforms: Linux, macOS, WSL2 on Windows. Native Windows
-# (PowerShell / CMD) is not supported — the observer/reflect pipeline
-# is bash-based, so the-brain only runs where bash runs.
+# Link the built CLI into a user prefix (default: ~/.local).
+# Usage: scripts/install-global.sh [--prefix DIR]
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd)"
-SOURCE="$REPO_ROOT/bin/the-brain"
-TARGET_DIR="$HOME/.local/bin"
+ROOT="$(cd -P "$SCRIPT_DIR/.." && pwd)"
+APP_ROOT="$ROOT/dist"
+PREFIX="$HOME/.local"
+case "$#" in
+    0) ;;
+    2) [ "$1" = "--prefix" ] && [ -n "$2" ] || { echo "usage: $0 [--prefix DIR]" >&2; exit 1; }; PREFIX="$2" ;;
+    *) echo "usage: $0 [--prefix DIR]" >&2; exit 1 ;;
+esac
+SOURCE="$APP_ROOT/bin/the-brain"
+TARGET_DIR="$PREFIX/bin"
 TARGET="$TARGET_DIR/the-brain"
 
-if [ ! -f "$SOURCE" ]; then
-    echo "install-global: source not found at $SOURCE — run from a the-brain checkout" >&2
-    exit 1
+if [ ! -x "$SOURCE" ] || [ -L "$SOURCE" ]; then
+    echo "install-global: built launcher missing or invalid at $SOURCE. Build or reinstall the package." >&2
+    exit 2
 fi
-
-chmod +x "$SOURCE"
 
 mkdir -p "$TARGET_DIR"
 
@@ -33,7 +31,7 @@ if [ -L "$TARGET" ]; then
         echo "install-global: $TARGET → $SOURCE already current"
     else
         echo "install-global: replacing $TARGET (was → $CURRENT)"
-        ln -sf "$SOURCE" "$TARGET"
+        ln -sfn "$SOURCE" "$TARGET"
     fi
 elif [ -e "$TARGET" ]; then
     echo "install-global: $TARGET exists and is not a symlink — refusing to overwrite. Remove it and re-run." >&2
@@ -43,7 +41,7 @@ else
     echo "install-global: linked $TARGET → $SOURCE"
 fi
 
-# Verify PATH contains ~/.local/bin (warn but don't fail).
+# Report the link directory if it is missing from PATH.
 case ":$PATH:" in
     *":$TARGET_DIR:"*)
         ;;
@@ -52,12 +50,12 @@ case ":$PATH:" in
         echo "⚠️  $TARGET_DIR is not on your PATH."
         echo "   Add this to your shell rc file (~/.bashrc / ~/.zshrc):"
         echo
-        echo '      export PATH="$HOME/.local/bin:$PATH"'
+        printf '      export PATH=%q:$PATH\n' "$TARGET_DIR"
         echo
-        echo "   Then `source` the rc file or open a new shell. Until then, invoke"
+        echo "   Then source the rc file or open a new shell. Until then, invoke"
         echo "   the CLI with the full path: $TARGET agent init <name>"
         ;;
 esac
 
 echo
-echo "Try it:  the-brain agent init test-install-$$"
+echo "Try it:  the-brain --help"

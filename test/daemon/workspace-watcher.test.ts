@@ -1,5 +1,5 @@
 import '../workspace/mutation-runtime-trap.js';
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyWorkspaceReindex } from '../../cli/workspace-index.js';
@@ -8,6 +8,7 @@ import { readWorkspaceLedger, WORKSPACE_LEDGER_LEAF } from '../../core/embedder/
 import { readWorkspaceCheckpoint } from '../../core/indexer/workspace-state.js';
 import { WORKSPACE_WRITER_LOCK } from '../../core/workspace-lock.js';
 import { workspaceWriteAdapter } from '../../core/qdrant/workspace-write.js';
+import { assets, messages, notes, recordingWorkspace, snapshot } from '../workspace/workspace-recording-subprocess.js';
 import { routeFixture, supported } from '../workspace/workspace-routes-fixture.js';
 
 type WatchDeps = NonNullable<Parameters<typeof startWorkspaceWatcher>[4]>;
@@ -354,4 +355,145 @@ it('sends a conditional exact-ID deletion and preserves transcript-bearing point
       must_not: [{ is_null: { key: 'transcript' } }],
     },
   });
+});
+
+describe.skipIf(!supported)('recorded watcher removal refusals', () => {
+  const fixtures: ReturnType<typeof recordingWorkspace>[] = [];
+  afterEach(async () => { await Promise.all(fixtures.splice(0).map(f => f.clean())); });
+
+  async function setup(options?: Parameters<typeof recordingWorkspace>[0]) {
+    const f = recordingWorkspace(options);
+    fixtures.push(f);
+    const child = f.start('watcher');
+    await child.ready();
+    expect(child.reports()).toEqual([expect.objectContaining({ status: 'complete', sources: [] })]);
+    return { f, child };
+  }
+
+  function noDelete(f: Awaited<ReturnType<typeof setup>>['f'], child: Awaited<ReturnType<typeof setup>>['child'],
+    before: ReturnType<typeof snapshot>, points: ReturnType<ReturnType<typeof recordingWorkspace>['points']>, since = 0) {
+    expect(child.journal('store').slice(since).filter(event => /^(delete|upsert)/.test(event.operation))).toEqual([]);
+    expect(child.journal('provider')).toEqual([]);
+    expect(existsSync(f.writer)).toBe(false);
+    expect(existsSync(f.reservation)).toBe(false);
+    expect(snapshot(f.root)).toEqual(before);
+    expect(f.points()).toEqual(points);
+  }
+
+  it.each(['wrong owner', 'wrong generation', 'old target', 'transcript payload', 'alias at delete fence'] as const)(
+    'owned-id-and-target-only refuses %s in actual watcher removal', async problem => {
+      const { f, child } = await setup({ withAssets: true });
+      const owned = await f.seedOwned('attachments/media/cover.png', assets);
+      const [point] = owned.points;
+      const invalid = {
+        'wrong owner': { workspaceId: 'b2222222-2222-4333-8444-555555555555' },
+        'wrong generation': { generation: 'f'.repeat(64) },
+        'old target': { storeTarget: { qdrantUrl: 'https://old-store.fixture.invalid/base', collections: f.target.collections } },
+        'transcript payload': { transcript: 'A synthetic caption protected from deletion' },
+        'alias at delete fence': {},
+      }[problem];
+      f.setPoints([{ ...point, payload: { ...point.payload, ...invalid } }]);
+      if (problem === 'alias at delete fence') child.control({ afterScroll: { names: [notes, 'brain-vault'],
+        aliases: [{ alias_name: assets, collection_name: 'brain-vault' }] } });
+      rmSync(owned.path);
+      const before = snapshot(f.root);
+      const points = f.points();
+      const initialStoreEvents = child.journal('store').length;
+      await child.flush(['unlink', owned.path]);
+      const error = problem === 'alias at delete fence' ? 'is an alias' : problem === 'transcript payload'
+        ? 'WORKSPACE_REMOVAL_TRANSCRIPT' : 'WORKSPACE_REMOVAL_OWNERSHIP';
+      expect(child.reports().at(-1)).toEqual({ status: 'refused', error: expect.stringContaining(error) });
+      expect(child.journal('store').slice(initialStoreEvents).map(entry => entry.operation)).toEqual([
+        'getCollections', 'getAliases', 'scroll', ...(problem === 'alias at delete fence' ? ['getCollections', 'getAliases'] : []),
+      ]);
+      noDelete(f, child, before, points);
+      child.control({});
+      f.setPoints(owned.points);
+      await child.flush(['unlink', owned.path]);
+      expect(child.reports().at(-1)).toEqual({ status: 'removed', ids: owned.ids });
+      expect(f.points()).toEqual([]);
+    }, 45_000);
+
+  it.each(['partial readiness', 'absent mount'] as const)('removal-ready-and-mounted refuses %s after candidate lookup', async problem => {
+    const { f, child } = await setup({ withAssets: true });
+    const owned = await f.seedOwned('brain/notes/note.md');
+    const otherRoot = join(f.root, 'attachments/media');
+    child.control(problem === 'partial readiness' ? { swapDirectory: otherRoot } : { missingMount: true });
+    rmSync(owned.path);
+    const before = snapshot(f.root);
+    await child.flush(['unlink', owned.path]);
+    const diagnostic = problem === 'partial readiness' ? 'WORKSPACE_REMOVAL_NOT_READY' : 'mount identity is unavailable';
+    expect(child.reports().at(-1)).toEqual({ status: 'refused', error: expect.stringContaining(diagnostic) });
+    if (problem === 'partial readiness') {
+      expect(child.journal('watch')).toContainEqual({ operation: 'mount-replaced', name: otherRoot });
+      rmSync(otherRoot, { recursive: true });
+      renameSync(otherRoot + '-mounted', otherRoot);
+    }
+    noDelete(f, child, before, owned.points);
+    const retry = f.start('watcher');
+    await retry.ready();
+    await retry.flush(['unlink', owned.path]);
+    expect(retry.reports().at(-1)).toEqual({ status: 'removed', ids: owned.ids });
+  }, 45_000);
+
+  it.each(['burst', 'bulk', 'rate'] as const)('removal-rate-burst-bulk refuses a %s above its exact ceiling', async limit => {
+    const { f, child } = await setup();
+    if (limit === 'rate') {
+      for (const label of ['first', 'second']) {
+        const prior = await f.seedOwned('brain/notes/' + label + '.md', notes, 100);
+        rmSync(prior.path);
+        await child.flush(['unlink', prior.path]);
+        expect(child.reports().at(-1)).toEqual({ status: 'removed', ids: prior.ids });
+      }
+    }
+    const owned = await f.seedOwned('brain/notes/next.md', notes, limit === 'bulk' ? 101 : 1);
+    rmSync(owned.path);
+    const before = snapshot(f.root);
+    const initialStoreEvents = child.journal('store').length;
+    const extra = Array.from({ length: 20 }, (_, i): ['unlinkDir', string] =>
+      ['unlinkDir', join(f.root, 'brain/notes', 'gone-' + i)]);
+    await child.flush(['unlink', owned.path], ...(limit === 'burst' ? extra : []));
+    expect(child.reports().at(-1)).toEqual({
+      status: 'refused', error: expect.stringContaining('WORKSPACE_REMOVAL_' + limit.toUpperCase()),
+    });
+    noDelete(f, child, before, owned.points, initialStoreEvents);
+    const retry = f.start('watcher');
+    await retry.ready();
+    if (limit === 'bulk') {
+      // Seed a genuinely bounded accepted generation for the successful control.
+      rmSync(owned.checkpoint);
+      f.setPoints([]);
+      await f.seedOwned(owned.source, notes, 100);
+      rmSync(owned.path);
+    }
+    await retry.flush(['unlink', owned.path]);
+    expect(retry.reports().at(-1)).toMatchObject({ status: 'removed' });
+    expect(f.points()).toEqual([]);
+  }, 45_000);
+
+  it.each(['transcript', 'independent sidecar'] as const)('no-transcript-or-independent-sidecar-delete preserves %s', async kind => {
+    const { f, child } = await setup({ withAssets: true, withSessions: true });
+    const owned = kind === 'transcript'
+      ? await f.seedOwned('projects/sessions/project/session.jsonl', messages)
+      : await f.seedOwned('attachments/media/sound.mp3.transcript.txt', assets);
+    const parent = await f.seedOwned('attachments/media/cover.png', assets);
+    rmSync(owned.path);
+    rmSync(parent.path);
+    const before = snapshot(f.root);
+    const points = f.points();
+    const reads = child.journal('store').length;
+    await child.flush(['unlink', owned.path]);
+    if (kind === 'transcript') expect(child.reports()).toHaveLength(1);
+    else expect(child.reports().at(-1)).toEqual({
+      status: 'refused', error: expect.stringContaining('previously indexed path is no longer eligible'),
+    });
+    expect(child.journal('store')).toHaveLength(reads);
+    noDelete(f, child, before, points);
+    const retry = f.start('watcher');
+    await retry.ready();
+    await retry.flush(['unlink', parent.path]);
+    expect(retry.reports().at(-1)).toEqual({ status: 'removed', ids: parent.ids });
+    expect(f.points()).toEqual(owned.points);
+    expect(existsSync(owned.checkpoint)).toBe(true);
+  }, 45_000);
 });

@@ -1,7 +1,7 @@
 import './mutation-runtime-trap.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { PDFDocument } from 'pdf-lib';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readWorkspaceLedger } from '../../core/embedder/workspace-ledger.js';
@@ -14,51 +14,9 @@ import { WORKSPACE_WRITER_LOCK } from '../../core/workspace-lock.js';
 import { startWorkspaceWatcher } from '../../daemon/workspace-watcher.js';
 import { assetFixture, collection, spend, wave } from './workspace-asset-fixture.js';
 
-const source = 'attachments/current.pdf';
-const oldSource = 'attachments/previous.pdf';
+import { maintenance, makePdf, oldSource, patch, producer, source, uuid } from './workspace-pdf-builders.js';
+
 const supported = process.platform === 'linux' && Number(process.versions.node.split('.')[0]) >= 22;
-const nativeSuffix = '— native multimodal embedding';
-
-async function makePdf(pages: number) {
-  const pdf = await PDFDocument.create({ updateMetadata: false });
-  for (let i = 0; i < pages; i++) pdf.addPage([72 + i, 72]);
-  return Buffer.from(await pdf.save());
-}
-
-function uuid(seed: string) {
-  const h = rawAssetHash(seed);
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
-}
-
-function maintenance(hash: string, key = source, chunk = 0): StoredPoint {
-  return {
-    id: `maintenance-${key}-${chunk}`, vector: [chunk + 0.25, 0.5],
-    payload: {
-      source: key, collection, fileHash: `sha256:${hash}`, assetType: 'pdf',
-      title: basename(key), chunk, totalChunks: 2,
-      content: `[PDF: ${basename(key)}, pages ${chunk === 0 ? '1-6' : '7-7'}]`,
-      contentHash: rawAssetHash(`${hash}:${chunk}`),
-    },
-  };
-}
-
-function producer(hash: string, key = source, chunk = 0, pages = 7): StoredPoint {
-  const small = pages <= 6;
-  const span = `${chunk + 1}-${Math.min(pages, chunk + 6)}`;
-  return {
-    id: `producer-${key}-${chunk}`, vector: [chunk + 0.75, 0.25],
-    payload: {
-      source: key, collection, fileHash: `sha256:${hash}`, assetType: 'pdf', mimeType: 'application/pdf',
-      title: small ? 'Document' : `Document (p${span})`, chunk, totalChunks: small ? 1 : pages,
-      totalPages: pages, pageNumber: small ? null : chunk + 1,
-      content: `[PDF: Document, ${small ? `${pages} pages` : `pages ${span}`} ${nativeSuffix}]`,
-    },
-  };
-}
-
-function patch(point: StoredPoint, payload: Record<string, unknown>): StoredPoint {
-  return { ...point, payload: { ...point.payload, ...payload } };
-}
 
 function freeze(point: StoredPoint) {
   Object.freeze(point.vector);

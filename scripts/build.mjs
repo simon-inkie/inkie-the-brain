@@ -1,332 +1,233 @@
 #!/usr/bin/env node
-/**
- * Build adapters/openclaw/{plugin,hooks} into self-contained `dist/` packages
- * that `openclaw plugins install` can handle without any cross-dir resolution.
- *
- * Strategy:
- *   - esbuild bundles each entry (plugin + each hook handler) into a single
- *     `.js` file with core/ code inlined
- *   - Runtime npm deps (@google/genai, @qdrant/js-client-rest, openclaw, etc.)
- *     stay external — openclaw runs `npm install` inside the pack at install
- *     time, using the pack's package.json dependencies list
- *   - Static assets (openclaw.plugin.json, HOOK.md files, memory-tools/*.sh)
- *     are copied verbatim
- *
- * Output:
- *   dist/plugin/          ← openclaw plugins install ./dist/plugin
- *   dist/hooks/           ← openclaw plugins install ./dist/hooks
- */
-
+// Build relocatable CLI, watcher and adapter packages from public inputs.
 import { build } from "esbuild";
-import {
-  readFileSync,
-  writeFileSync,
-  cpSync,
-  rmSync,
-  mkdirSync,
-  existsSync,
-  chmodSync,
-} from "fs";
-import { fileURLToPath } from "url";
-import { dirname, join } from "path";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { checkCores, CORE_CAP } from "./core-guard.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const ROOT = join(__dirname, "..");
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const DIST = join(ROOT, "dist");
-
-// Read root package.json to enumerate runtime deps (stay external).
-const rootPkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-const RUNTIME_DEPS = Object.keys(rootPkg.dependencies ?? {});
-
-// Node built-ins are always external.
-const NODE_BUILTINS = [
-  "fs", "fs/promises", "path", "os", "crypto", "url", "util", "child_process",
-  "stream", "events", "buffer", "process", "http", "https", "net", "tls",
-  "querystring", "zlib", "readline", "assert",
-];
-const EXTERNALS = [
-  ...NODE_BUILTINS,
-  ...NODE_BUILTINS.map((n) => `node:${n}`),
-  ...RUNTIME_DEPS,
+const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+const external = Object.keys(pkg.dependencies);
+const OPENCLAW = "adapters/openclaw";
+const CLAUDE = "adapters/claude-code";
+const TOOLS = `${OPENCLAW}/hooks/memory-tools`;
+const TEMPLATES = [
+  "MEMORY.md", "OBSERVATION-PROMPT.md", "RECALL-INSTRUCTIONS.md", "live-state.json",
+  "prompts/compress-era-cap.md", "prompts/compress-era-level-0.md", "prompts/compress-era-level-1.md",
+  "prompts/compress-era-level-2.md", "prompts/compress-era-level-3.md", "skills/the-brain-setup.md",
 ];
 
-const log = (msg) => console.log(`[build] ${msg}`);
+function source(path) {
+  const absolute = join(ROOT, path);
+  if (realpathSync(absolute) !== absolute || !lstatSync(absolute).isFile())
+    throw new Error(`Expected a public regular file: ${path}`);
+  return readFileSync(absolute);
+}
 
-// --- Clean dist ---
-if (existsSync(DIST)) rmSync(DIST, { recursive: true });
-mkdirSync(DIST, { recursive: true });
-log(`cleaned ${DIST}`);
+function write(pack, path, contents, mode = 0o644) {
+  const dest = join(pack, path);
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, contents, { mode });
+  chmodSync(dest, mode);
+}
 
-// ===========================================================================
-// PLUGIN
-// ===========================================================================
+function copy(pack, path, dest = path, mode) {
+  write(pack, dest, source(path), mode);
+}
 
-const pluginDist = join(DIST, "plugin");
-mkdirSync(join(pluginDist, "src"), { recursive: true });
+function edit(text, before, after, path) {
+  if (!text.includes(before)) throw new Error(`Packaging input changed: ${path}`);
+  return text.replaceAll(before, after);
+}
 
-await build({
-  entryPoints: [join(ROOT, "adapters/openclaw/plugin/src/index.ts")],
-  outfile: join(pluginDist, "src/index.js"),
-  bundle: true,
-  platform: "node",
-  format: "esm",
-  target: "node22",
-  external: EXTERNALS,
-  sourcemap: "inline",
-  logLevel: "warning",
-});
-log("plugin bundled");
+function replaceSection(text, start, end, replacement, path) {
+  const from = text.indexOf(start);
+  const to = text.indexOf(end, from + start.length);
+  if (from === -1 || to === -1) throw new Error(`Packaging input changed: ${path}`);
+  return text.slice(0, from) + replacement + text.slice(to);
+}
 
-// Plugin manifest (unchanged)
-cpSync(
-  join(ROOT, "adapters/openclaw/plugin/openclaw.plugin.json"),
-  join(pluginDist, "openclaw.plugin.json"),
-);
+function templates(pack) {
+  for (const name of TEMPLATES) copy(pack, `templates/${name}`);
+}
 
-// Plugin package.json — enumerate runtime deps only (no dev, no scripts)
-const pluginPkg = {
-  name: "the-brain-openclaw-plugin",
-  version: rootPkg.version,
-  description:
-    "OpenClaw context-engine plugin — the-brain. Prebuilt, self-contained.",
-  type: "module",
-  main: "src/index.js",
-  dependencies: pickDeps(rootPkg.dependencies, ["openclaw"]),
-  openclaw: { extensions: ["./src/index.js"] },
-};
-writeFileSync(
-  join(pluginDist, "package.json"),
-  JSON.stringify(pluginPkg, null, 2) + "\n",
-);
-log(`wrote ${pluginDist}/package.json`);
-
-// ===========================================================================
-// HOOKS
-// ===========================================================================
-
-const hooksDist = join(DIST, "hooks");
-mkdirSync(hooksDist, { recursive: true });
-
-const HOOKS = ["io-observer", "io-message-indexer", "io-media-filer"];
-
-for (const hook of HOOKS) {
-  const srcHookDir = join(ROOT, "adapters/openclaw/hooks/hooks", hook);
-  const distHookDir = join(hooksDist, "hooks", hook);
-  mkdirSync(distHookDir, { recursive: true });
-
-  await build({
-    entryPoints: [join(srcHookDir, "handler.ts")],
-    outfile: join(distHookDir, "handler.js"),
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "node22",
-    external: EXTERNALS,
-    sourcemap: "inline",
-    logLevel: "warning",
-  });
-
-  cpSync(join(srcHookDir, "HOOK.md"), join(distHookDir, "HOOK.md"));
-  // Copy SPEC.md if present (io-observer has one)
-  const specPath = join(srcHookDir, "SPEC.md");
-  if (existsSync(specPath)) {
-    cpSync(specPath, join(distHookDir, "SPEC.md"));
+function manifest(pack, name, meta, extra = {}) {
+  const used = new Set();
+  for (const output of Object.values(meta.outputs)) {
+    for (const entry of output.imports) {
+      if (!entry.external || entry.path.startsWith("node:")) continue;
+      const parts = entry.path.split("/");
+      const dependency = parts.slice(0, parts[0].startsWith("@") ? 2 : 1).join("/");
+      if (Object.hasOwn(pkg.dependencies, dependency)) used.add(dependency);
+    }
   }
-  log(`hook bundled: ${hook}`);
+  const dependencies = Object.fromEntries([...used].sort().map((name) => [name, pkg.dependencies[name]]));
+  write(pack, "package.json", JSON.stringify({
+    name, version: pkg.version, type: "module", engines: pkg.engines, license: pkg.license,
+    ...extra, dependencies,
+  }, null, 2) + "\n");
 }
 
-// memory-tools — shell scripts travel verbatim
-cpSync(
-  join(ROOT, "adapters/openclaw/hooks/memory-tools"),
-  join(hooksDist, "memory-tools"),
-  { recursive: true },
-);
-// Ensure scripts stay executable
-for (const f of ["observe.sh", "reflect.sh", "build-context.sh", "compress-era.sh", "_model.sh"]) {
-  const p = join(hooksDist, "memory-tools", f);
-  if (existsSync(p)) chmodSync(p, 0o755);
+// Adapt only package resolution. The source dispatcher intentionally uses a
+// nonliteral import for the adapter typecheck. Resolving it during bundling
+// keeps the operator module lazy and removes any path back to the checkout.
+function packageInput(path, text) {
+  if (path === "core/indexer/workspace-plan.ts") {
+    text = edit(text, "import(operatorModule)", "import('../../cli/workspace-index.js')", path);
+    return text.replaceAll("    const operatorModule = '../../cli/workspace-index.js';\n", "");
+  }
+  if (path === `${CLAUDE}/src/observe-trigger.ts`) {
+    return replaceSection(text, "function resolveToolsDir()", "function isDirectory(",
+      'function resolveToolsDir() { return join(dirname(process.argv[1]), "memory-tools"); }\n\n', path);
+  }
+  if (path === `${OPENCLAW}/hooks/hooks/io-observer/handler.ts`) {
+    return edit(text, "  process.env.BRAIN_TOOLS_DIR ??\n", "", path);
+  }
+  if (path === `${CLAUDE}/src/on-pre-compact.ts`) {
+    text = replaceSection(text, "/**\n * Locate a the-brain checkout", "async function readStdin()",
+      `function resolveBrainRoot() {
+  const root = dirname(fileURLToPath(import.meta.url));
+  return existsSync(join(root, "cli", "index.js")) ? root : null;
 }
-log("memory-tools copied");
 
-// templates/ — seed files copied into new MEMORY_DIRs at init time
-// (OBSERVATION-PROMPT.md etc.). Ship them with every adapter so anyone
-// spinning up a fresh memory dir can reach them.
-const templatesSrc = join(ROOT, "templates");
-if (existsSync(templatesSrc)) {
-  cpSync(templatesSrc, join(hooksDist, "templates"), { recursive: true });
-  log("templates copied");
+`, path);
+    text = replaceSection(text, "  // Index the current agent", "  const agentName", "", path);
+    return edit(text, '"node",\n          ["--import", "tsx/esm", "cli/index.ts", "index-messages", "--agent", agentName]',
+      'process.execPath,\n          [join(brainRoot, "cli", "index.js"), "index-messages", "--agent", agentName]', path);
+  }
+  return text;
 }
 
-// Hook pack package.json
-const hooksPkg = {
-  name: "the-brain-openclaw-hooks",
-  version: rootPkg.version,
-  description:
-    "OpenClaw hook pack — observer, message-indexer, media-filer. Prebuilt, self-contained.",
-  type: "module",
-  dependencies: pickDeps(rootPkg.dependencies, [
-    "@google/genai",
-    "@qdrant/js-client-rest",
-    "gray-matter",
-    "image-size",
-    "pdf-lib",
-    "pdfjs-dist",
-    "glob",
-  ]),
-  openclaw: {
-    hooks: HOOKS.map((h) => `./hooks/${h}`),
+const packagedPaths = {
+  name: "packaged-paths",
+  setup(builder) {
+    builder.onLoad({ filter: /\/(workspace-plan|observe-trigger|on-pre-compact|io-observer\/handler)\.ts$/ }, ({ path }) => {
+      const input = relative(ROOT, path);
+      return { contents: packageInput(input, source(input).toString()), loader: "ts", resolveDir: dirname(path) };
+    });
   },
 };
-writeFileSync(
-  join(hooksDist, "package.json"),
-  JSON.stringify(hooksPkg, null, 2) + "\n",
-);
-log(`wrote ${hooksDist}/package.json`);
 
-// ===========================================================================
-// CLAUDE CODE ADAPTER
-// ===========================================================================
-
-const ccDist = join(DIST, "claude-code");
-mkdirSync(join(ccDist, "bin"), { recursive: true });
-
-const CC_HANDLERS = ["user-prompt-submit", "on-stop", "on-pre-compact"];
-
-for (const handler of CC_HANDLERS) {
-  await build({
-    entryPoints: [
-      join(ROOT, "adapters/claude-code/src", `${handler}.ts`),
-    ],
-    outfile: join(ccDist, `${handler}.js`),
-    bundle: true,
-    platform: "node",
-    format: "esm",
-    target: "node22",
-    external: EXTERNALS,
-    sourcemap: "inline",
-    logLevel: "warning",
+async function bundle(pack, entries, split = false) {
+  const result = await build({
+    absWorkingDir: ROOT, entryPoints: entries, outdir: pack, chunkNames: "chunks/[name]-[hash]",
+    bundle: true, splitting: split, platform: "node", format: "esm", target: "node22",
+    external, metafile: true, plugins: [packagedPaths], logLevel: "warning",
   });
-  log(`claude-code handler bundled: ${handler}`);
+  for (const path of Object.keys(result.metafile.outputs)) chmodSync(join(ROOT, path), 0o644);
+  return result.metafile;
 }
 
-// Copy shell wrappers + keep them executable.
-for (const handler of CC_HANDLERS) {
-  const srcBin = join(ROOT, "adapters/claude-code/bin", `${handler}.sh`);
-  const dstBin = join(ccDist, "bin", `${handler}.sh`);
-  cpSync(srcBin, dstBin);
-  chmodSync(dstBin, 0o755);
-}
-log("claude-code bin scripts copied");
-
-// memory-tools travels with the adapter so the hook resolves observe.sh
-// via CLAUDE_PLUGIN_ROOT/memory-tools without any env-var gymnastics.
-cpSync(
-  join(ROOT, "adapters/openclaw/hooks/memory-tools"),
-  join(ccDist, "memory-tools"),
-  { recursive: true },
-);
-for (const f of ["observe.sh", "reflect.sh", "build-context.sh", "compress-era.sh", "_model.sh"]) {
-  const p = join(ccDist, "memory-tools", f);
-  if (existsSync(p)) chmodSync(p, 0o755);
-}
-log("claude-code memory-tools copied");
-
-if (existsSync(templatesSrc)) {
-  cpSync(templatesSrc, join(ccDist, "templates"), { recursive: true });
-  log("claude-code templates copied");
-}
-
-// Copy Claude Code plugin manifest + hook manifest if present (Phase 6).
-const ccPluginSrc = join(ROOT, "adapters/claude-code/.claude-plugin");
-if (existsSync(ccPluginSrc)) {
-  cpSync(ccPluginSrc, join(ccDist, ".claude-plugin"), { recursive: true });
-  log("claude-code .claude-plugin copied");
-}
-const ccHooksSrc = join(ROOT, "adapters/claude-code/hooks");
-if (existsSync(ccHooksSrc)) {
-  cpSync(ccHooksSrc, join(ccDist, "hooks"), { recursive: true });
-  log("claude-code hooks manifest copied");
-}
-
-// Adapter package.json — runtime deps mirror what the bundled handlers
-// actually call at runtime (@google/genai for observe.sh's Node helpers,
-// qdrant/image/pdf bits for indexer/media-filer when they run under CC).
-const ccPkg = {
-  name: "the-brain-claude-code",
-  version: rootPkg.version,
-  description:
-    "the-brain Claude Code adapter — UserPromptSubmit/Stop/PreCompact hooks. Prebuilt, self-contained.",
-  type: "module",
-  dependencies: pickDeps(rootPkg.dependencies, [
-    "@google/genai",
-    "@qdrant/js-client-rest",
-    "gray-matter",
-    "image-size",
-    "pdf-lib",
-    "pdfjs-dist",
-    "glob",
-  ]),
-};
-writeFileSync(
-  join(ccDist, "package.json"),
-  JSON.stringify(ccPkg, null, 2) + "\n",
-);
-log(`wrote ${ccDist}/package.json`);
-
-// Standalone workspace foundation: Node builtins only, adjacent in every pack.
-// Existing installed hooks do not call it; invocation is explicit and read-only.
-mkdirSync(join(pluginDist, "memory-tools"), { recursive: true });
-cpSync(join(ROOT, "adapters/openclaw/hooks/memory-tools/workspace-render.sh"),
-  join(pluginDist, "memory-tools/workspace-render.sh"));
-if (existsSync(templatesSrc)) {
-  cpSync(templatesSrc, join(pluginDist, "templates"), { recursive: true });
-}
-for (const pack of [pluginDist, hooksDist, ccDist]) {
-  await build({
-    entryPoints: [join(ROOT, "cli/workspace-foundation.ts")],
-    outfile: join(pack, "workspace-foundation.js"),
-    bundle: true, platform: "node", format: "esm", target: "node22",
-    logLevel: "warning",
-  });
-  chmodSync(join(pack, "memory-tools/workspace-render.sh"), 0o755);
-}
-chmodSync(join(ccDist, "hooks/workspace-paths.sh"), 0o755);
-log("standalone workspace helpers bundled in each pack");
-
-// ===========================================================================
-// CORE GUARD
-// ===========================================================================
-// After the build, verify every ~/agents/<name>/CORE.md still assembles (CORE
-// + the static persona-inject wrapper) under the hook's byte cap. A fat CORE
-// would silently truncate in a live session; fail the build here instead.
-const coreViolations = checkCores();
-if (coreViolations.length > 0) {
-  for (const v of coreViolations) {
-    console.error(
-      `[build] CORE GUARD FAIL: ~/agents/${v.agent}/CORE.md assembled ${v.bytes} bytes > ${CORE_CAP} byte cap (would truncate in-session)`,
-    );
+function memoryTools(pack) {
+  for (const name of ["_log.sh", "_model.sh", "build-context.sh", "compress-era.sh", "observe.sh", "reflect.sh"]) {
+    const path = `${TOOLS}/${name}`;
+    let text = source(path).toString();
+    if (name === "observe.sh" || name === "reflect.sh") {
+      text = replaceSection(text, "# Locate a the-brain checkout", "# Auto-index",
+        'BRAIN_CLI="$SCRIPT_DIR/../cli/index.js"\n\n', path);
+      text = edit(text, '[ -n "$BRAIN_CHECKOUT" ]', '[ -f "$BRAIN_CLI" ] && [ ! -L "$BRAIN_CLI" ]', path);
+      text = edit(text, 'cd "$BRAIN_CHECKOUT" && npx tsx cli/index.ts', 'node "$BRAIN_CLI"', path);
+    }
+    write(pack, `memory-tools/${name}`, text, name === "_log.sh" ? 0o644 : 0o755);
   }
-  console.error(
-    `[build] CORE guard failed: ${coreViolations.length} oversized CORE file(s). Trim the CORE(s) above the cap, then rebuild.`,
-  );
+}
+
+// Keep the legacy fail-open hook output if a required local handler is absent.
+function claudeWrapper(pack, name) {
+  const output = name === "user-prompt-submit"
+    ? '{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":""}}'
+    : '{"suppressOutput":true}';
+  write(pack, `bin/${name}.sh`, `#!/usr/bin/env bash
+set -u
+CLAUDE_PLUGIN_ROOT="$(cd -P "$(dirname "\${BASH_SOURCE[0]}")/.." && pwd)" || exit 2
+export CLAUDE_PLUGIN_ROOT
+HANDLER="$CLAUDE_PLUGIN_ROOT/${name}.js"
+if [ -f "$HANDLER" ] && [ ! -L "$HANDLER" ]; then
+    exec node "$HANDLER"
+fi
+printf '%s\\n' "the-brain: missing or invalid $HANDLER. Reinstall the Claude package." >&2
+printf '%s\\n' '${output}'
+`, 0o755);
+}
+
+const coreViolations = checkCores();
+if (coreViolations.length) {
+  for (const { agent, bytes } of coreViolations)
+    console.error(`[build] CORE GUARD FAIL: ~/agents/${agent}/CORE.md assembled ${bytes} bytes > ${CORE_CAP} byte cap`);
   process.exit(1);
 }
-log(`CORE guard passed (all CORE.md under ${CORE_CAP} bytes assembled)`);
 
-log("build complete");
-log(`  install plugin:       openclaw plugins install ${pluginDist}`);
-log(`  install hooks:        openclaw plugins install ${hooksDist}`);
-log(`  claude-code adapter:  ${ccDist}`);
+rmSync(DIST, { recursive: true, force: true });
+mkdirSync(DIST);
 
-// ---------------------------------------------------------------------------
-// helpers
-// ---------------------------------------------------------------------------
-
-function pickDeps(all, names) {
-  const out = {};
-  for (const n of names) {
-    if (all?.[n]) out[n] = all[n];
-  }
-  return out;
+const cli = { "cli/index": "cli/index.ts" };
+const app = await bundle(DIST, { ...cli, "daemon/watcher": "daemon/watcher.ts" }, true);
+templates(DIST);
+for (const path of ["bin/the-brain", "scripts/install.sh", "scripts/install-global.sh", "scripts/install-watcher.sh"]) {
+  write(DIST, path, edit(source(path).toString(), 'APP_ROOT="$ROOT/dist"', 'APP_ROOT="$ROOT"', path), 0o755);
 }
+for (const path of ["scripts/index-all.sh", "scripts/install-hooks.mjs"])
+  copy(DIST, path, path, 0o755);
+for (const path of ["scripts/lib/merge-hooks.mjs", "scripts/lib/render-unit.sh", "scripts/the-brain-watcher.service", "LICENSE", "README.md"])
+  copy(DIST, path);
+const health = "scripts/health-check.sh";
+write(DIST, health, edit(source(health).toString(),
+  '  cd "$BRAIN_ROOT" || exit 1\n  TSX_DISABLE_CACHE=1 exec node --import tsx cli/index.ts health "$@"',
+  '  exec "$BRAIN_ROOT/bin/the-brain" health "$@"', health), 0o755);
+manifest(DIST, pkg.name, app, {
+  description: pkg.description, repository: pkg.repository, homepage: pkg.homepage, bugs: pkg.bugs,
+  bin: { "the-brain": "./bin/the-brain" },
+  files: ["bin", "cli", "daemon", "chunks", "templates", "scripts", "claude-code"],
+});
+
+const plugin = join(DIST, "plugin");
+const pluginMeta = await bundle(plugin, { "src/index": `${OPENCLAW}/plugin/src/index.ts` });
+copy(plugin, `${OPENCLAW}/plugin/openclaw.plugin.json`, "openclaw.plugin.json");
+manifest(plugin, "the-brain-openclaw-plugin", pluginMeta, {
+  main: "src/index.js", openclaw: { extensions: ["./src/index.js"] },
+});
+
+const hooks = join(DIST, "hooks");
+const hookNames = ["io-observer", "io-message-indexer", "io-media-filer"];
+const hookMeta = await bundle(hooks, {
+  ...cli,
+  ...Object.fromEntries(hookNames.map((name) => [`hooks/${name}/handler`, `${OPENCLAW}/hooks/hooks/${name}/handler.ts`])),
+}, true);
+for (const name of hookNames) copy(hooks, `${OPENCLAW}/hooks/hooks/${name}/HOOK.md`, `hooks/${name}/HOOK.md`);
+copy(hooks, `${OPENCLAW}/hooks/hooks/io-observer/SPEC.md`, "hooks/io-observer/SPEC.md");
+memoryTools(hooks);
+manifest(hooks, "the-brain-openclaw-hooks", hookMeta, { openclaw: { hooks: hookNames.map((name) => `./hooks/${name}`) } });
+
+const claude = join(DIST, "claude-code");
+const handlers = ["user-prompt-submit", "on-stop", "on-pre-compact"];
+const claudeMeta = await bundle(claude, {
+  ...cli,
+  ...Object.fromEntries(handlers.map((name) => [name, `${CLAUDE}/src/${name}.ts`])),
+}, true);
+for (const name of handlers) claudeWrapper(claude, name);
+memoryTools(claude);
+for (const path of [".claude-plugin/plugin.json", "hooks/hooks.json"])
+  copy(claude, `${CLAUDE}/${path}`, path);
+for (const path of ["hooks/persona-inject.sh", "hooks/workspace-paths.sh", "hooks/context-statusline.cjs"])
+  copy(claude, `${CLAUDE}/${path}`, path, 0o755);
+const obsInject = `${CLAUDE}/hooks/obs-inject.sh`;
+write(claude, "hooks/obs-inject.sh", replaceSection(source(obsInject).toString(),
+  "# Locate build-context.sh", "# --cached", `HOOK_DIR="$(cd -P "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+BUILD_CONTEXT="$HOOK_DIR/../memory-tools/build-context.sh"
+if [ ! -x "$BUILD_CONTEXT" ] || [ -L "$BUILD_CONTEXT" ]; then
+  echo "the-brain: missing or invalid $BUILD_CONTEXT. Reinstall the Claude package." >&2
+  emit_empty
+fi
+
+`, obsInject), 0o755);
+manifest(claude, "the-brain-claude-code", claudeMeta);
+
+for (const pack of [plugin, hooks, claude]) {
+  templates(pack);
+  copy(pack, `${TOOLS}/workspace-render.sh`, "memory-tools/workspace-render.sh", 0o755);
+  await bundle(pack, { "workspace-foundation": "cli/workspace-foundation.ts" });
+}
+
+console.log("[build] CLI, watcher, OpenClaw and Claude Code packages built in dist/");

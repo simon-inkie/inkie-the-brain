@@ -1,6 +1,6 @@
 import '../workspace/mutation-runtime-trap.js';
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoredPoint, WorkspaceStore } from '../../core/indexer/workspace-ingest.js';
 import {
@@ -13,6 +13,7 @@ import {
 import { loadWorkspaceIndexRegistry } from '../../core/workspace-index-registry.js';
 import { assertWorkspaceWriter, withWorkspaceWriter, WORKSPACE_WRITER_LOCK } from '../../core/workspace-lock.js';
 import { fixture, type Fixture } from '../workspace/fixtures.js';
+import { assets, notes, recordingWorkspace } from '../workspace/workspace-recording-subprocess.js';
 
 const endpoint = 'https://fixture.invalid/qdrant';
 const generation = 'a'.repeat(64);
@@ -430,4 +431,133 @@ describe.skipIf(!supported)('scoped workspace removal', () => {
     expect(s.store.findOwnedSource).not.toHaveBeenCalled();
     expect(result).toEqual({ status: 'dry-run' });
   });
+});
+
+describe.skipIf(!supported)('recorded watcher removal settlement', () => {
+  const fixtures: ReturnType<typeof recordingWorkspace>[] = [];
+  afterEach(async () => { await Promise.all(fixtures.splice(0).map(f => f.clean())); });
+
+  async function setup(withAssets = false) {
+    const f = recordingWorkspace({ withAssets });
+    fixtures.push(f);
+    const child = f.start('watcher');
+    await child.ready();
+    expect(child.reports()).toEqual([expect.objectContaining({ status: 'complete', sources: [] })]);
+    return { f, child };
+  }
+
+  it.each(['file', 'asset with caption'] as const)('owned-id-and-target-only and delete-ack-before-retirement remove the %s by exact ACK', async kind => {
+    const { f, child } = await setup(kind !== 'file');
+    const collection = kind === 'file' ? notes : assets;
+    const source = kind === 'file' ? 'brain/notes/note.md' : 'attachments/media/cover.png';
+    const owned = await f.seedOwned(source, collection, kind === 'file' ? 2 : 1);
+    const companion = kind === 'file' ? undefined : f.putPath(owned.path + '.md', 'Synthetic caption');
+    const [point] = owned.points;
+    const decoys = [
+      { ...point, fixtureCollection: 'brain-vault' },
+      { ...point, id: 'unrelated-point', payload: { ...point.payload, source: 'brain/notes/other.md' } },
+    ];
+    f.setPoints([...f.points(), ...decoys]);
+    const ledger = readFileSync(f.ledger, 'utf8');
+    const checkpoint = readFileSync(owned.checkpoint, 'utf8');
+    const checkpointLeaf = basename(owned.checkpoint);
+    const beforeFlush = child.flushes();
+    child.control({ holdDelete: true });
+    const firstStoreEvent = child.journal('store').length;
+    rmSync(owned.path);
+    if (companion) rmSync(companion);
+    child.events(['unlink', owned.path], ...(companion ? [['unlink', companion] as ['unlink', string]] : []));
+    await child.until(() => child.journal('store').some(entry => entry.operation === 'delete'), 'delete request did not reach store');
+    expect(existsSync(f.writer)).toBe(true);
+    const receipt = readFileSync(f.writer, 'utf8');
+    expect(existsSync(owned.checkpoint), 'accepted checkpoint must survive until the store ACK').toBe(true);
+    expect(readFileSync(owned.checkpoint, 'utf8')).toBe(checkpoint);
+    expect(f.points()).toEqual([...owned.points, ...decoys]);
+    expect(child.flushes()).toBe(beforeFlush);
+    expect(child.reports()).toHaveLength(1);
+    expect(child.journal('store').slice(firstStoreEvent).map(entry => entry.operation)).toEqual([
+      'getCollections', 'getAliases', 'scroll', 'getCollections', 'getAliases', 'delete',
+    ]);
+    expect(child.journal('store').at(-1)).toEqual({
+      operation: 'delete', collection,
+      receipts: { [checkpointLeaf]: checkpoint, 'workspace-writer.lock': receipt },
+      request: {
+        wait: true, ordering: 'strong',
+        filter: {
+          must: [
+            { has_id: owned.ids },
+            { key: 'workspaceId', match: { value: f.manifest.workspaceId } },
+            { key: 'collection', match: { value: collection } },
+            { key: 'source', match: { value: source } },
+            { key: 'generation', match: { value: owned.generation } },
+            { key: 'storeTarget.qdrantUrl', match: { value: f.target.qdrantUrl } },
+            { key: 'storeTarget.collections', values_count: { gte: f.target.collections.length, lte: f.target.collections.length } },
+            ...f.target.collections.map(target => ({ key: 'storeTarget.collections', match: { value: target } })),
+            { is_empty: { key: 'transcript' } },
+          ],
+          must_not: [{ is_null: { key: 'transcript' } }],
+        },
+      },
+    });
+    child.release('delete');
+    await child.until(() => child.flushes() > beforeFlush, 'removal flush did not settle');
+    expect(child.journal('store').slice(firstStoreEvent + 6)).toEqual([
+      { operation: 'delete-ack', removed: owned.ids, receipts: { [checkpointLeaf]: checkpoint, 'workspace-writer.lock': receipt } },
+      { operation: 'getCollections' }, { operation: 'getAliases' },
+      { operation: 'scroll', collection, filter: { must: [{ key: 'source', match: { value: source } }] } },
+    ]);
+    expect(child.reports().at(-1)).toEqual({ status: 'removed', ids: owned.ids });
+    expect(f.points()).toEqual(decoys);
+    expect(existsSync(owned.checkpoint)).toBe(false);
+    expect(existsSync(f.writer)).toBe(false);
+    expect(existsSync(f.reservation)).toBe(false);
+    expect(readFileSync(f.ledger, 'utf8')).toBe(ledger);
+    expect(child.journal('provider')).toEqual([]);
+  }, 45_000);
+
+  it('delete-ack-before-retirement retains the checkpoint and writer when the reply lacks completion', async () => {
+    const { f, child } = await setup();
+    const owned = await f.seedOwned('brain/notes/note.md');
+    const checkpoint = readFileSync(owned.checkpoint, 'utf8');
+    const ledger = readFileSync(f.ledger, 'utf8');
+    child.control({ failDelete: true });
+    rmSync(owned.path);
+    await child.flush(['unlink', owned.path]);
+    expect(child.reports().at(-1)).toEqual({ status: 'refused', error: expect.stringContaining('WORKSPACE_WRITE_UNCERTAIN') });
+    const receipt = readFileSync(f.writer, 'utf8');
+    expect(child.journal('store').at(-1)).toEqual({
+      operation: 'delete-no-ack', receipts: { 'workspace-writer.lock': receipt, [basename(owned.checkpoint)]: checkpoint },
+    });
+    expect(readFileSync(owned.checkpoint, 'utf8')).toBe(checkpoint);
+    expect(readFileSync(f.ledger, 'utf8')).toBe(ledger);
+    expect(child.journal('provider')).toEqual([]);
+    expect(f.points()).toEqual([]);
+  }, 45_000);
+
+  it.each(['reappearance', 'new generation'] as const)('last-absence-and-generation refuses %s after point lookup', async change => {
+    const { f, child } = await setup();
+    const owned = await f.seedOwned('brain/notes/note.md');
+    const valid = readFileSync(owned.checkpoint, 'utf8');
+    const ledger = readFileSync(f.ledger, 'utf8');
+    const next = change === 'reappearance' ? { path: owned.path, content: 'Reappeared fixture source' } : {
+      path: owned.checkpoint, content: JSON.stringify({ ...JSON.parse(valid), generation: 'd'.repeat(64) }),
+    };
+    child.control({ replace: next });
+    rmSync(owned.path);
+    await child.flush(['unlink', owned.path]);
+    expect(child.journal('watch')).toContainEqual({ operation: 'replace', name: next.path });
+    expect(child.reports().at(-1)).toEqual({ status: change === 'reappearance' ? 'reappeared' : 'generation-changed' });
+    expect(child.journal('store').filter(entry => entry.operation.startsWith('delete'))).toEqual([]);
+    expect(existsSync(f.writer)).toBe(false);
+    expect(readFileSync(next.path, 'utf8')).toBe(next.content);
+    expect(readFileSync(f.ledger, 'utf8')).toBe(ledger);
+    expect(f.points()).toEqual(owned.points);
+    expect(child.journal('provider')).toEqual([]);
+    child.control({});
+    if (change === 'reappearance') rmSync(owned.path);
+    else writeFileSync(owned.checkpoint, valid);
+    await child.flush(['unlink', owned.path]);
+    expect(child.reports().at(-1)).toEqual({ status: 'removed', ids: owned.ids });
+    expect(f.points()).toEqual([]);
+  }, 45_000);
 });

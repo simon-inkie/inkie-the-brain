@@ -12,13 +12,13 @@ export const endpoint = 'https://fixture.invalid';
 export const clock = () => new Date('2026-11-21T12:00:00Z');
 export const spend = { estimate: () => ({ tokens: 7, costUsd: 0.25 }), clock };
 
-export function fakeAssetStore() {
+export function fakeAssetStore(profile = { collection, endpoint }) {
   const points = new Map<string, StoredPoint>();
   const deletes: string[] = [];
   const batches: string[][] = [];
   const store: WorkspaceAssetStore = {
     async validateTarget(target, name) {
-      if (name !== collection || target.qdrantUrl !== endpoint || !target.collections.includes(name))
+      if (name !== profile.collection || target.qdrantUrl !== profile.endpoint || !target.collections.includes(name))
         throw new Error('fake target conflict');
     },
     async findOwnedSource(_name, source) {
@@ -39,7 +39,7 @@ export function fakeAssetStore() {
   return { store, points, deletes, batches };
 }
 
-export function assetFixture(roots = ['attachments']) {
+export function assetFixture(roots = ['attachments'], profile = { collection, endpoint }) {
   const f = fixture();
   const put = (source: string, data: Uint8Array | string) => {
     const path = join(f.root, source);
@@ -51,17 +51,17 @@ export function assetFixture(roots = ['attachments']) {
   put('runtime.json', JSON.stringify({
     schemaVersion: 1,
     index: {
-      collections: { assets: collection },
+      collections: { assets: profile.collection },
       sources: roots.map((path, index) => ({ id: `asset-${index}`, role: 'assets', path })),
     },
   }));
   const ws = f.ws();
   const registry = loadWorkspaceIndexRegistry(ws, 'runtime.json');
-  const target = bindWorkspaceStoreTarget(registry, endpoint);
+  const target = bindWorkspaceStoreTarget(registry, profile.endpoint);
   const ledger = put(join(ws.indexDir.slice(ws.root.length + 1), WORKSPACE_LEDGER_LEAF), JSON.stringify({
     schemaVersion: 1, workspaceId: ws.workspaceId, storeTarget: target, days: {},
   }));
-  const fake = fakeAssetStore();
+  const fake = fakeAssetStore(profile);
   const apply = (options: Partial<WorkspaceAssetOptions> = {}) =>
     ingestWorkspaceAssets(ws, registry, target, { dimensions: 2, store: fake.store, ...options });
   return { ...f, ...fake, put, ws, registry, target, ledger, apply };
