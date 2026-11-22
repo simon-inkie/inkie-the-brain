@@ -3,7 +3,7 @@ import type { WorkspaceExecutionDependencies } from '../../core/indexer/workspac
 import type { WorkspaceStoreTarget } from '../../core/workspace-collection.js';
 import type { Workspace } from '../../core/workspace.js';
 import { caughtFailure, day } from './workspace-pdf-receipts.js';
-import { installPdfPreload, type Fault } from './workspace-pdf-preload.js';
+import type { Fault } from './workspace-pdf-preload.js';
 import { fileTransport, guardedFetch, pinnedHttp, type DisposableEndpoint, type StoreRequest } from './workspace-pdf-transport.js';
 
 export interface PdfChildConfig {
@@ -73,7 +73,6 @@ const failure = (error: unknown) => ({
 });
 
 async function run() {
-  installPdfPreload(config.fault);
   const transport = config.fakeFile ? fileTransport(config.fakeFile, config.incomplete) : pinnedHttp(config.endpoint);
   const upserts: { request: StoreRequest; status: string }[] = [];
   globalThis.fetch = guardedFetch(config.endpoint.origin, [config.collection],

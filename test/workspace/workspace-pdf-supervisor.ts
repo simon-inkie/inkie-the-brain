@@ -38,11 +38,17 @@ export function spawnPdfChild(
   const childDir = join(base, tag);
   const home = join(childDir, 'home');
   mkdirSync(home, { recursive: true });
-  const journal = join(childDir, 'ipc.jsonl');
+  const evidenceRoot = process.env.S2_PDF_CHILD_EVIDENCE_DIR;
+  const evidence = evidenceRoot ? join(evidenceRoot, tag) : childDir;
+  if (evidenceRoot) mkdirSync(evidence);
+  const journal = join(evidence, 'ipc.jsonl');
+  const stderr = join(evidence, 'stderr');
+  appendFileSync(stderr, '');
   const record = (entry: unknown) => appendFileSync(journal, JSON.stringify(entry) + '\n');
+  record({ route: settings.route, offline: !!settings.fakeFile });
   const child = fork(fileURLToPath(new URL('./workspace-pdf-watcher-entry.ts', import.meta.url)),
     [JSON.stringify({ ...settings, tag })], {
-      execArgv: ['--import', 'tsx'],
+      execArgv: ['--experimental-transform-types', '--import', new URL('./workspace-pdf-preload.ts', import.meta.url).href],
       env: {
         PATH: process.env.PATH, HOME: home, TMPDIR: childDir, XDG_CACHE_HOME: childDir,
         COREPACK_ENABLE_NETWORK: '0', WORKSPACE_ROOT: root, BRAIN_RUNTIME_CONFIG: 'runtime.json',
@@ -57,13 +63,16 @@ export function spawnPdfChild(
     if (child.connected) child.send({ tag, action }, error => { if (error) fault ??= error; });
   }
   child.stdout!.on('data', data => appendFileSync(join(childDir, 'stdout'), data));
-  child.stderr!.on('data', data => appendFileSync(join(childDir, 'stderr'), data));
+  child.stderr!.on('data', data => appendFileSync(stderr, data));
   const watchdog = setTimeout(() => {
     fault ??= new Error(`3E watchdog expired; preserve ${childDir}`);
     send('abort');
     if (child.connected) child.disconnect();
   }, 15_000);
-  child.on('error', error => { fault ??= error; });
+  child.on('error', error => {
+    record({ spawnError: error.message });
+    fault ??= error;
+  });
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(resolve => {
     child.once('exit', (code, signal) => { record({ exit: { code, signal } }); resolve({ code, signal }); });
   });

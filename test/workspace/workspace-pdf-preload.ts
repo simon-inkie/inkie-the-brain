@@ -1,11 +1,20 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { transformSync } from 'esbuild';
 
 export type Fault = 'close' | 'ack' | 'busy' | 'reserve' | 'reuse' | 'local' | 'partial-source' | 'relocated-partial' | 'producer-partial' | 'single-group' | 'unchanged' | 'changed';
 
 // Mutations affect only module loads in explicitly selected offline fixture children.
-export function installPdfPreload(fault?: Fault) {
+if (!process.send || !process.connected) throw new Error('3E preload requires fixture IPC');
+const { fault, fakeFile } = JSON.parse(process.argv[2]) as { fault?: Fault; fakeFile?: string };
+if (fault && !fakeFile) throw new Error('3E fault requires an offline store');
+
+// Node loads the fixture's TypeScript directly. Resolve the repository's
+// emitted-style imports here and transform only an explicitly mutated module.
+const repo = new URL('../../', import.meta.url);
+const dependencies = new URL('node_modules/', repo).href;
+
+function installPdfPreload() {
   type Patch = [file: string, from: string, to: string];
   const patches: Partial<Record<Fault, Patch>> = {
     ack: ['core/qdrant/workspace-write.ts', "if (receipt.status !== 'completed') throw new Error('Workspace upsert has no completion acknowledgement');", ''],
@@ -30,9 +39,18 @@ export function installPdfPreload(fault?: Fault) {
       if (/^(?:@google\/genai|@google\/generative-ai|openai)(?:\/|$)/.test(specifier) ||
           /(?:^|\/)embedder\/(?:provider|gate|text|gemini|openai)\.[jt]s$/.test(specifier))
         throw new Error('3E real provider or unexpected protocol import refused');
+      if (context.parentURL?.startsWith(repo.href) && !context.parentURL.startsWith(dependencies) &&
+          /^\.\.?\/.*\.js$/.test(specifier)) {
+        const requested = new URL(specifier, context.parentURL);
+        const typed = new URL(specifier.slice(0, -3) + '.ts', context.parentURL);
+        if (typed.href.startsWith(repo.href) && !existsSync(requested) && existsSync(typed))
+          return nextResolve(typed.href, context);
+      }
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
+      if (!url.startsWith(repo.href) || url.startsWith(dependencies) || !url.endsWith('.ts'))
+        return nextLoad(url, context);
       const path = new URL(url).pathname;
       const patch = [...byFile].find(([file]) => path.endsWith('/' + file))?.[1];
       if (!patch) return nextLoad(url, context);
@@ -40,9 +58,11 @@ export function installPdfPreload(fault?: Fault) {
       const [, from, to] = patch;
       if (source.split(from).length !== 2) throw new Error(`3E guard mutation did not apply exactly once: ${fault}`);
       const { code } = transformSync(source.replace(from, to), {
-        format: 'esm', loader: 'ts', target: 'node22', sourcefile: patch[0], sourcemap: 'inline',
+        format: 'esm', loader: 'ts', target: 'node22', sourcefile: path, sourcemap: 'inline',
       });
       return { format: 'module', source: code, shortCircuit: true };
     },
   });
 }
+
+installPdfPreload();
