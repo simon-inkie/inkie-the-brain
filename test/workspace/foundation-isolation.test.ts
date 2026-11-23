@@ -16,7 +16,9 @@ describe('import and read isolation',()=>{
    expect(errorCode(()=>loadWorkspace({WORKSPACE_ROOT:'/fictional/unsupported-workspace'}))).toBe('WORKSPACE_PLATFORM_UNSUPPORTED');
  });
  it('imports only foundation modules and Node builtins, with zero import-time IO/network',async()=>{
-   const result=await bundle();expect(Object.keys(result.metafile!.inputs).filter(p=>p!=='<stdin>').every(p=>modules.some(n=>p===`core/${n}.ts`))).toBe(true);
+   const allowedInputs = new Set(['<stdin>', ...modules.map(name => `core/${name}.ts`), 'core/env-files.ts', 'core/dry-run.mjs']);
+   const result=await bundle();
+   expect(Object.keys(result.metafile!.inputs).filter(path => !allowedInputs.has(path))).toEqual([]);
    for(const out of Object.values(result.metafile!.outputs))expect(out.imports.every(i=>i.path.startsWith('node:'))).toBe(true);
    const url='data:text/javascript;base64,'+Buffer.from(result.outputFiles![0].text).toString('base64');
    const program="import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module'; let calls=0; for(const k of ['openSync','readFileSync','mkdirSync','writeFileSync','renameSync','unlinkSync']) fs[k]=()=>{calls++;throw Error('unexpected IO')}; syncBuiltinESMExports(); globalThis.fetch=()=>{throw Error('network')}; const api=await import(process.argv[1]); if(api.api0.loadWorkspace({WORKSPACE_ROOT:' '})!==null)throw Error('blank mode'); console.log(calls);";

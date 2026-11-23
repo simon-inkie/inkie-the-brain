@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { TheBrainConfig } from "./types.js";
 
 export const DEFAULT_CONFIG: TheBrainConfig = {
@@ -17,10 +18,11 @@ export const DEFAULT_CONFIG: TheBrainConfig = {
  */
 export function parseConfig(
   raw?: Record<string, unknown>,
-  workspace?: string,
+  home?: string,
+  defaults?: { workspaceDir?: string; memoryRoot?: string },
 ): TheBrainConfig {
   const r = raw ?? {};
-  const ws = workspace ?? process.env.HOME ?? "";
+  const workspaceDir = defaults?.workspaceDir ?? `${home ?? process.env.HOME ?? ""}/.openclaw/workspace`;
 
   const recentTurnCount = Math.max(1, Number(r.recentTurnCount) || DEFAULT_CONFIG.recentTurnCount);
   const minRawFloor = Math.max(1, Number(r.minRawFloor) || DEFAULT_CONFIG.minRawFloor);
@@ -38,8 +40,8 @@ export function parseConfig(
     minRawFloor,
     maxInjectedChars,
     memoryBlockSource,
-    memoryRoot: String(r.memoryRoot || `${ws}/.openclaw/workspace/memory`),
-    memoryFile: String(r.memoryFile || `${ws}/.openclaw/workspace/MEMORY.md`),
+    memoryRoot: String(r.memoryRoot || (defaults?.memoryRoot ?? join(workspaceDir, "memory"))),
+    memoryFile: String(r.memoryFile || join(workspaceDir, "MEMORY.md")),
     debug: r.debug === true,
   };
 }

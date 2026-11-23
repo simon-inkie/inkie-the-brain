@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../dry-run.mjs";
 import { appendFile, mkdir } from "fs/promises";
 import { readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
@@ -25,7 +26,7 @@ let DRY_RUN: boolean | null = null;
 
 export function isDryRun(): boolean {
   if (DRY_RUN === null) {
-    DRY_RUN = process.env.EMBED_DRY_RUN === "true";
+    DRY_RUN = isEmbedDryRun(process.env.EMBED_DRY_RUN);
     if (DRY_RUN) {
       console.error(
         "[embedder] ⚠️  EMBED_DRY_RUN=true — no embedding calls will be made; zero-vectors returned; Qdrant mutations skipped at indexer layer"

@@ -19,6 +19,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { observationDryRun } from "../../../core/dry-run.mjs";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
 
@@ -75,6 +76,7 @@ export function sessionKeyFor(conversationId: string): string {
 }
 
 export async function run(rawInput: string): Promise<AgyStopResult> {
+  if (observationDryRun()) return { fired: false, reason: "EMBED_DRY_RUN" };
   let input: AgyStopInput;
   try {
     input = JSON.parse(rawInput);

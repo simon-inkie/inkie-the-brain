@@ -48,14 +48,15 @@ describe("agy PreInvocation hook", () => {
     expect(msg).not.toContain("IO_LIVE_START");
   });
 
-  it("is a pure read: no MEMORY.md splice", async () => {
+  it("emits context without publishing a generated file or changing authored memory", async () => {
     const memoryMd = join(env.siloDir, "MEMORY.md");
-    const memoryBefore = await readFile(memoryMd, "utf-8");
+    const memoryBefore = await readFile(memoryMd);
 
     const event = await eventFromFixture("pre-invocation-event.json", env);
     runHook("pre-invocation.sh", event, env);
 
-    expect(await readFile(memoryMd, "utf-8")).toBe(memoryBefore);
+    expect(await readFile(memoryMd)).toEqual(memoryBefore);
+    await expect(readFile(join(env.memoryDir, ".brain-live.md"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("caches per turn and re-renders when a new user turn lands", async () => {

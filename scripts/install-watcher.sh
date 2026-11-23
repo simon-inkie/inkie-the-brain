@@ -16,11 +16,8 @@
 
 set -euo pipefail
 
-SELF_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=lib/render-unit.sh
-source "$SELF_DIR/lib/render-unit.sh"
-
-ROOT="$(cd -P "$SELF_DIR/.." && pwd)"
+ROOT="$(cd -P "$(dirname "$(dirname "${BASH_SOURCE[0]}")")" && pwd -P)"
+SELF_DIR="$ROOT/scripts"
 EXTRAS=""
 UNIT_DIR="${HOME}/.config/systemd/user"
 ENABLE=1
@@ -51,14 +48,28 @@ if [ "$UNINSTALL" -eq 1 ]; then
     exit 0
 fi
 
+for helper in lib/render-unit.sh the-brain-watcher.service; do
+    path="$SELF_DIR/$helper"
+    parent="${path%/*}"
+    if [ ! -f "$path" ] || [ -L "$path" ] ||
+        [ "$(cd -P "$parent" && pwd -P)" != "$parent" ]; then
+        die 2 "package helper missing or invalid at $path"
+    fi
+done
+# shellcheck source=lib/render-unit.sh
+source "$SELF_DIR/lib/render-unit.sh"
+
 [ -d "$ROOT" ] || die 2 "installation directory missing: $ROOT"
 ROOT="$(cd -P "$ROOT" && pwd)"
 check_unit_path "$ROOT" || die 1 "installation path contains a quote, backslash or newline: $ROOT"
 APP_ROOT="$ROOT/dist"
 WATCHER="$APP_ROOT/daemon/watcher.js"
-[ -f "$WATCHER" ] && [ ! -L "$WATCHER" ] || die 2 "built watcher missing or invalid at $WATCHER"
+if [ ! -f "$WATCHER" ] || [ -L "$WATCHER" ] ||
+    [ "$(cd -P "$APP_ROOT/daemon" && pwd -P)" != "$APP_ROOT/daemon" ]; then
+    die 2 "built watcher missing or invalid at $WATCHER"
+fi
 NODE="$(command -v node || true)"
-[ -n "$NODE" ] || die 2 "node not found on PATH (Node 22+ required)"
+[ -n "$NODE" ] || die 2 "node not found on PATH (Node 22.13+ required)"
 check_unit_path "$NODE" || die 1 "Node path contains a quote, backslash or newline: $NODE"
 
 case "$EXTRAS" in

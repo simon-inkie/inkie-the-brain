@@ -45,6 +45,7 @@ for (const envPath of [
 }
 
 import { spawn } from "node:child_process";
+import { observationDryRun } from "../../../core/dry-run.mjs";
 
 import {
   runObservation,
@@ -108,6 +109,7 @@ async function main(): Promise<void> {
   } catch {
     emit();
   }
+  if (observationDryRun()) emit();
   try {
     const result = await run(raw);
     if (process.env.BRAIN_DEBUG === "1") {

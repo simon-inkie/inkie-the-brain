@@ -24,6 +24,8 @@ export async function resolve(specifier, context, next) {
   const path = resolved.url.startsWith(repo) ? resolved.url.slice(repo.length) : '';
   if (legacy && /^(?:cli\/legacy-index|core\/(?:config|qdrant\/client|embedder\/[\w-]+))\.ts$/.test(path))
     return resolved;
+  if (legacy && path === 'core/qdrant/write-gate.ts' &&
+      ['cli/legacy-index.ts', 'core/qdrant/client.ts'].some(parent => context.parentURL === repo + parent)) return resolved;
   if (path === 'cli/workspace-index.ts' && process.env.FIXTURE_UNSUPPORTED === 'true')
     throw new Error('FORBIDDEN_RUNTIME_IMPORT: workspace operator');
   if (plan && ['cli/workspace-index.ts', 'core/workspace-lock.ts', 'core/embedder/workspace-ledger.ts'].includes(path))

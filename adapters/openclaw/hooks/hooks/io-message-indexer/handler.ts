@@ -3,16 +3,22 @@ import { createHash, randomUUID } from "crypto";
 // Side-effect import: loads the brain's env file into process.env (see core/env.ts)
 import "../../core/env.js";
 
+import { isDryRun } from "../../core/embedder/gate.js";
 import { embedText } from "../../core/embedder/text.js";
-import { client, ensureCollections } from "../../core/qdrant/client.js";
 import { config } from "../../core/config.js";
-import { extractTextContent } from "../../core/indexer/messages.js";
+import { extractTextContent } from "../../core/indexer/session-primitives.js";
 
-// --- Singleton initialisation at module load ---
+let collectionReady: Promise<void> | undefined;
 
-const collectionReady = ensureCollections().catch((err) => {
-  console.error("[io-message-indexer] Failed to ensure collections:", err);
-});
+async function getMessageStore() {
+  const store = await import("../../core/qdrant/client.js");
+  collectionReady ??= store.ensureCollections([COLLECTION]).catch((err) => {
+    collectionReady = undefined;
+    console.error("[io-message-indexer] Failed to ensure collections:", err);
+  });
+  await collectionReady;
+  return store;
+}
 
 const COLLECTION = config.collections.messages;
 
@@ -50,11 +56,10 @@ async function indexMessage(
   event: Record<string, unknown>
 ): Promise<void> {
   try {
-    await collectionReady;
-
     const text = typeof content === "string" ? content : extractTextContent(content);
-    if (!text.trim() || shouldSkipMessage(role, text)) return;
+    if (!text.trim() || shouldSkipMessage(role, text) || isDryRun()) return;
 
+    const { client } = await getMessageStore();
     const ctx = (event.context ?? event) as Record<string, unknown>;
     const channelId = (ctx.channelId ?? ctx.channel ?? "unknown") as string;
     const conversationId = (ctx.conversationId ?? ctx.threadId ?? "main") as string;

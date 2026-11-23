@@ -3,20 +3,27 @@
 
 set -euo pipefail
 
-# Resolve this script's real path even if invoked via symlink.
-# (BSD readlink on older macOS lacks -f, so chain falls back to pwd -P.)
+# Follow installer links without resolving a package's bin directory first.
+invalid_bin() {
+    echo "the-brain: unexpected package bin path $(dirname "$SELF")" >&2
+    exit 2
+}
+
 SELF="${BASH_SOURCE[0]}"
 while [ -h "$SELF" ]; do
-    DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
+    DIR="$(dirname "$SELF")"
     SELF="$(readlink "$SELF")"
     [[ "$SELF" != /* ]] && SELF="$DIR/$SELF"
 done
-BIN_DIR="$(cd -P "$(dirname "$SELF")" && pwd)"
-ROOT="$(cd -P "$BIN_DIR/.." && pwd)"
+BIN_DIR="$(dirname "$SELF")"
+ROOT="$(cd -P "$(dirname "$BIN_DIR")" && pwd -P)"
+[ ! -L "$BIN_DIR" ] && [ "$(cd -P "$BIN_DIR" && pwd -P)" = "$ROOT/bin" ] || invalid_bin
 APP_ROOT="$ROOT/dist"
 ENTRY="$APP_ROOT/cli/index.js"
 
-if [ ! -f "$ENTRY" ] || [ -L "$ENTRY" ]; then
+# The launcher may itself be linked by the installer. The built path may not.
+if [ ! -f "$ENTRY" ] || [ -L "$ENTRY" ] ||
+    [ "$(cd -P "$APP_ROOT/cli" && pwd -P)" != "$APP_ROOT/cli" ]; then
     echo "the-brain: built CLI missing or invalid at $ENTRY. Build or reinstall the package." >&2
     exit 2
 fi

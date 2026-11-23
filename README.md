@@ -81,7 +81,7 @@ Reflections age into an era summary. That summary is capped (`ERA_SUMMARY_MAX_BY
 Manual path. See [`QUICKSTART.md`](./QUICKSTART.md) for the five-minute walkthrough with troubleshooting.
 
 ```bash
-# 1. Prerequisites: Node 22+, pnpm, Docker
+# 1. Prerequisites: Node 22.13+, pnpm, Docker
 docker run -d --name qdrant -p 6333:6333 -p 6334:6334 qdrant/qdrant
 
 # 2. Clone + build
@@ -245,7 +245,7 @@ The brain reads `~/.the-brain/.env` at startup, because hooks run in a sandboxed
 | `BRAIN_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` for `~/.the-brain/logs/hook-activity.jsonl`. |
 | `BRAIN_DEBUG` | unset | `1` makes the Claude Code hook handlers print their decision to stderr. |
 | `BRAIN_OBS_VIA_SESSIONSTART` | unset | `1` moves the observation block from the per-turn hook to the cached `SessionStart` prefix. |
-| `EMBED_DRY_RUN` | `false` | `true` returns zero-vectors, makes no embedding calls (so needs no key) and skips Qdrant mutations. Use it to watch indexer behaviour without spending. Index and search commands still need a reachable Qdrant. |
+| `EMBED_DRY_RUN` | `false` | `true` returns zero-vectors, makes no embedding calls (so needs no key) and skips Qdrant mutations. Legacy indexing, cross-linking and the watcher skip their work. Legacy search and stats can read existing collections, and the SDK can make a read-only compatibility request. |
 | `MAX_EMBEDS_PER_TICK` | `5000` | Hard kill switch, shared across text, image, PDF and audio paths. Exceeding it halts the tick loudly instead of bleeding cost quietly. |
 | `EMBED_DAILY_BUDGET_USD` | `5` | Soft daily threshold in USD. Crossing it warns once per process per day; it does not halt. |
 | `EMBED_DAILY_HARD_CAP_USD` | `20` | Hard daily threshold in USD. Crossing it halts the tick. |
@@ -298,7 +298,7 @@ scripts/install.sh --settings ~/.claude/settings.json --agent my-agent --link /p
 
 In a checkout, the script runs `pnpm install --frozen-lockfile` and `pnpm build` unless you pass `--skip-build`. From the built package it uses the packaged files directly. It merges the hooks, then creates or repairs the requested silo. `--dry-run` reports the hook changes and writes nothing.
 
-`pnpm build` puts the standalone CLI, watcher and Claude installer in `dist/`. To move them to a machine without the checkout, install the built package's declared dependencies in the extracted package and run its `scripts/install-global.sh`. It links the built launcher into `~/.local/bin` by default. Pass `--prefix DIR` to link it into `DIR/bin`. Keep the extracted package at its installed location. Node 22+ and Bash are required. The memory tools use `jq`, and the SessionStart scripts use `python3`.
+`pnpm build` puts the standalone CLI, watcher and Claude installer in `dist/`. To move them to a machine without the checkout, install the built package's declared dependencies in the extracted package and run its `scripts/install-global.sh`. It links the built launcher into `~/.local/bin` by default. Pass `--prefix DIR` to link it into `DIR/bin`. Keep the extracted package at its installed location. Node 22.13+ and Bash are required. The memory tools use `jq`, and the SessionStart scripts use `python3`.
 
 Use `the-brain index` for the full legacy index and `the-brain reindex --plan` for an offline workspace plan with `WORKSPACE_ROOT` set. The compatibility entry `scripts/index-all.sh` selects those same commands. `the-brain health` reports workspace status with `WORKSPACE_ROOT` set.
 

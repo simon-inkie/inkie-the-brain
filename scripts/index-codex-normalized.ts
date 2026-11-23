@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../core/dry-run.mjs";
 /**
  * One-off backfill indexer — embeds normalized Codex transcripts into the
  * messages collection.
@@ -306,7 +307,7 @@ async function main(): Promise<void> {
     }));
 
     // Upsert in batches of 100 — ONLY if not dry-run, exactly like indexCCSession
-    if (process.env.EMBED_DRY_RUN !== "true") {
+    if (!isEmbedDryRun(process.env.EMBED_DRY_RUN)) {
       for (let i = 0; i < points.length; i += batchSize) {
         const batch = points.slice(i, i + batchSize);
         await client.upsert(targetCollection, { wait: true, points: batch });

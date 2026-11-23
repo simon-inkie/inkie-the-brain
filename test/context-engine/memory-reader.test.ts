@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { readInjectedMemoryBlock } from "../../core/context-engine/memory-reader.js";
-import { writeFile, mkdir, rm } from "node:fs/promises";
+import { writeFile, mkdir, rm, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -22,6 +22,7 @@ afterEach(async () => {
 function cfg(overrides: Partial<Parameters<typeof readInjectedMemoryBlock>[0]> = {}) {
   return {
     memoryBlockSource: "file" as const,
+    memoryRoot: testDir,
     memoryFile: join(testDir, "MEMORY.md"),
     maxInjectedChars: 40000,
     debug: false,
@@ -34,14 +35,37 @@ function cfg(overrides: Partial<Parameters<typeof readInjectedMemoryBlock>[0]> =
 // ---------------------------------------------------------------------------
 
 describe("readInjectedMemoryBlock", () => {
-  it("returns empty string when memoryBlockSource=memory-core", async () => {
+  it("leaves native MEMORY.md to OpenClaw when generated context is absent", async () => {
+    await writeFile(cfg().memoryFile, "Native authored memory");
     const result = await readInjectedMemoryBlock(cfg({ memoryBlockSource: "memory-core" }));
     expect(result).toBe("");
   });
 
-  it("returns empty string when memoryBlockSource=none", async () => {
-    const result = await readInjectedMemoryBlock(cfg({ memoryBlockSource: "none" }));
-    expect(result).toBe("");
+  it.each([
+    ["memory-core", "Generated context"],
+    ["file", "Generated context"],
+    ["none", ""],
+  ] as const)("uses generated context according to %s mode", async (memoryBlockSource, expected) => {
+    await writeFile(cfg().memoryFile, "Native authored memory");
+    await writeFile(join(testDir, ".brain-live.md"),
+      "<!-- IO_LIVE_START -->\r\nGenerated context\r\n<!-- IO_LIVE_END -->\r\n");
+
+    await expect(readInjectedMemoryBlock(cfg({ memoryBlockSource }))).resolves.toBe(expected);
+  });
+
+  it("keeps file mode empty if the generated file is present but invalid", async () => {
+    await writeFile(cfg().memoryFile, "Old fallback");
+    await writeFile(join(testDir, ".brain-live.md"),
+      "<!-- IO_LIVE_START -->\n<!-- IO_LIVE_START -->\n<!-- IO_LIVE_END -->\n");
+
+    await expect(readInjectedMemoryBlock(cfg())).resolves.toBe("");
+  });
+
+  it("keeps file mode empty if the generated path is a dangling link", async () => {
+    await writeFile(cfg().memoryFile, "Old fallback");
+    await symlink(join(testDir, "missing"), join(testDir, ".brain-live.md"));
+
+    await expect(readInjectedMemoryBlock(cfg())).resolves.toBe("");
   });
 
   it("extracts text between IO_LIVE anchors when memoryBlockSource=file", async () => {

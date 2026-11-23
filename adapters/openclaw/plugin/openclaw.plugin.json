@@ -32,17 +32,17 @@
         "type": "string",
         "enum": ["memory-core", "file", "none"],
         "default": "memory-core",
-        "description": "How to source the injected memory block. 'memory-core': rely on OpenClaw's memory-core to inject MEMORY.md (default, safest). 'file': read MEMORY.md IO_LIVE section directly. 'none': no injection."
+        "description": "'memory-core': inject Brain's generated block while OpenClaw handles MEMORY.md (default). 'file': prefer Brain's generated block, then fall back to the configured legacy file if absent. 'none': disable Brain's memory injection."
       },
       "memoryRoot": {
         "type": "string",
         "default": "${workspace}/memory",
-        "description": "Path to memory root dir (used only when memoryBlockSource=file)."
+        "description": "Directory containing the generated .brain-live.md, used in memory-core and file modes."
       },
       "memoryFile": {
         "type": "string",
         "default": "${workspace}/MEMORY.md",
-        "description": "Path to MEMORY.md (used only when memoryBlockSource=file)."
+        "description": "Legacy MEMORY.md fallback path, used only in file mode when the generated file is absent."
       },
       "debug": {
         "type": "boolean",

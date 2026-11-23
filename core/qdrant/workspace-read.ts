@@ -1,4 +1,5 @@
 import type { QdrantClient } from '@qdrant/js-client-rest';
+import { guardQdrantClient } from './write-gate.js';
 import type { SearchFilter, SearchResult } from './client.js';
 import {
   matchesWorkspaceStoreTarget, verifyWorkspaceStoreTarget, type WorkspaceStoreTarget,
@@ -32,13 +33,13 @@ export function workspaceTargetValidator(client: WorkspaceReadClient, target: Wo
 export async function openWorkspaceQdrant(target: WorkspaceStoreTarget, apiKey?: string) {
   const { QdrantClient } = await import('@qdrant/js-client-rest');
   const endpoint = new URL(target.qdrantUrl);
-  return new QdrantClient({
+  return guardQdrantClient(new QdrantClient({
     url: endpoint.origin,
     prefix: endpoint.pathname === '/' ? undefined : endpoint.pathname,
     port: endpoint.protocol === 'https:' ? 443 : 80,
     apiKey: apiKey || undefined,
     checkCompatibility: false,
-  });
+  }));
 }
 
 export async function compareWorkspaceStore(

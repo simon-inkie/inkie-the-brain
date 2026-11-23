@@ -45,9 +45,8 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$LINK" ] || [ -n "$AGENT" ] || die 1 "--link needs --agent"
 
-command -v node >/dev/null 2>&1 || die 2 "node not found (Node 22+ required)"
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-[ "$NODE_MAJOR" -ge 22 ] || die 2 "Node 22+ required, found $(node --version)"
+command -v node >/dev/null 2>&1 || die 2 "node not found (Node 22.13+ required)"
+node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exitCode = major > 22 || (major === 22 && minor >= 13) ? 0 : 1' || die 2 "Node 22.13+ required, found $(node --version)"
 
 # Paths the caller passed are relative to the caller, not to the checkout.
 abspath() { case "$1" in /*) printf '%s' "$1" ;; *) printf '%s/%s' "$PWD" "$1" ;; esac; }

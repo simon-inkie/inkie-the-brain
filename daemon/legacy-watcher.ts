@@ -1,4 +1,5 @@
 import { readFile } from "fs/promises";
+import { isQdrantDryRun } from "../core/qdrant/write-gate.js";
 import { watch } from "chokidar";
 import { extname } from "path";
 import { config } from "../core/config.js";
@@ -266,6 +267,10 @@ async function checkQdrantHealth(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (isQdrantDryRun()) {
+    log("EMBED_DRY_RUN: skipping legacy watcher");
+    return;
+  }
   log("Ensuring Qdrant collections exist...");
   await ensureCollections();
 

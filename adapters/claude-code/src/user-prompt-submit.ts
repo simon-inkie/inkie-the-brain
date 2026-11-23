@@ -1,7 +1,7 @@
 /**
  * the-brain — Claude Code UserPromptSubmit hook handler.
  *
- * Injects the MEMORY.md IO_LIVE block as `additionalContext` on every prompt
+ * Injects the generated Brain live block as `additionalContext` on every prompt
  * so the model sees curated long-term memory, even right after a /compact.
  *
  * Fail-open: any error → emit empty additionalContext + exit 0. We never
@@ -11,6 +11,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { homedir } from "node:os";
+
+const workspaceSelected = Boolean(process.env.WORKSPACE_ROOT?.trim());
 
 // Best-effort env load. Claude Code hooks run in a sandboxed env that doesn't
 // inherit the user's shell vars.
@@ -24,6 +26,7 @@ for (const envPath of [
   resolve(homedir(), ".the-brain", ".env"),
   resolve(homedir(), "io-data", ".env"),
 ]) {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
@@ -78,6 +81,7 @@ async function readStdin(): Promise<string> {
 }
 
 export async function run(rawInput: string): Promise<string> {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") return "";
   let input: HookInput;
   try {
     input = JSON.parse(rawInput);
@@ -105,10 +109,11 @@ export async function run(rawInput: string): Promise<string> {
 
   const block = await readInjectedMemoryBlock({
     memoryBlockSource: "file",
+    memoryRoot: workspaceSelected ? undefined : memoryDir,
     memoryFile: memFile,
     maxInjectedChars: maxChars,
     debug: process.env.BRAIN_DEBUG === "1",
-  });
+  }, { legacyAnchorsOnly: true });
 
   if (!block.trim()) {
     log("warn", "user-prompt-submit", "empty-block", {
@@ -161,6 +166,7 @@ export function nowLine(now: Date = new Date()): string {
 }
 
 async function main(): Promise<void> {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") emit("");
   let raw: string;
   try {
     raw = await readStdin();

@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../dry-run.mjs";
 import { isDeepStrictEqual } from 'node:util';
 import {
   createWorkspaceSpendTick, type WorkspaceSpendAmount, type WorkspaceSpendTick,
@@ -153,7 +154,7 @@ export async function ingestWorkspaceSources(
     fail('WORKSPACE_VECTOR_INVALID', 'expected vector dimensions must be a positive integer');
 
   // Work iterators can query the store during preparation. Stop before consuming them or taking the writer lock.
-  if (ws.env.EMBED_DRY_RUN === 'true') return { status: 'dry-run', sources: [] };
+  if (isEmbedDryRun(ws.env.EMBED_DRY_RUN)) return { status: 'dry-run', sources: [] };
 
   const { preflight } = options;
   async function execute(writer?: WorkspaceWriterLock): Promise<WorkspaceIngestResult> {

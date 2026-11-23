@@ -1,6 +1,7 @@
 import { resolve, join, dirname } from "path";
+import { isQdrantDryRun } from "../core/qdrant/write-gate.js";
 import { homedir } from "os";
-import { existsSync, mkdirSync, copyFileSync, writeFileSync, readFileSync } from "fs";
+import { constants, existsSync, mkdirSync, copyFileSync, writeFileSync, readFileSync } from "fs";
 import { fileURLToPath } from "url";
 import { config } from "../core/config.js";
 import { indexAll, indexFile } from "../core/indexer/files.js";
@@ -321,9 +322,13 @@ function runAgentInit() {
   // leaves a live one (with real observations and edited prompts) untouched.
   const seed = (from: string | null, to: string, contents = "") => {
     if (existsSync(to)) return;
-    if (from) copyFileSync(from, to);
-    else writeFileSync(to, contents);
-    added.push(to.slice(agentDir.length + 1));
+    try {
+      if (from) copyFileSync(from, to, constants.COPYFILE_EXCL);
+      else writeFileSync(to, contents, { flag: "wx" });
+      added.push(to.slice(agentDir.length + 1));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   };
 
   try {
@@ -350,7 +355,7 @@ function runAgentInit() {
     console.log(`   memory/observations/          (empty)`);
     console.log(`   memory/observer-pointers/     (empty)`);
     console.log(`   memory/prompts/               (era-compression prompt set)`);
-    console.log(`   MEMORY.md                     (live-block template)`);
+    console.log(`   MEMORY.md                     (authored memory template)`);
   } else if (added.length > 0) {
     console.log(`✅ Agent dir already existed, restored missing files: ${agentDir}`);
     for (const f of added) console.log(`   ${f}`);
@@ -393,6 +398,10 @@ function runAgentInit() {
 }
 
 async function main() {
+  if (isQdrantDryRun() && ["index", "index-assets", "index-messages", "cross-link"].includes(command)) {
+    console.error(`EMBED_DRY_RUN: skipping ${command}`);
+    return;
+  }
   switch (command) {
     case "index":
       await runIndex();

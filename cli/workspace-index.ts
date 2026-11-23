@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../core/dry-run.mjs";
 import { join, relative } from 'node:path';
 import type { Workspace } from '../core/workspace.js';
 import type { WorkspaceIndexRegistry } from '../core/workspace-index-registry.js';
@@ -12,7 +13,7 @@ export async function applyWorkspaceReindex(
   ws: Workspace, registry: WorkspaceIndexRegistry, spend: boolean,
   deps?: WorkspaceExecutionDependencies,
 ) {
-  if (ws.env.EMBED_DRY_RUN === 'true') return { status: 'dry-run', sources: [] };
+  if (isEmbedDryRun(ws.env.EMBED_DRY_RUN)) return { status: 'dry-run', sources: [] };
   const { executeWorkspaceTick, openWorkspaceExecution, workspaceExecutionDependencies, workspaceExecutionTarget } =
     await import('../core/indexer/workspace-execution.js');
   const target = workspaceExecutionTarget(ws, registry);
@@ -88,7 +89,7 @@ export async function searchWorkspace(ws: Workspace, registry: WorkspaceIndexReg
   const client = await openWorkspaceQdrant(target, ws.env.QDRANT_API_KEY);
   const validate = workspaceTargetValidator(client, target);
   await validate(target, collections[0]);
-  if (ws.env.EMBED_DRY_RUN === 'true') return { status: 'dry-run', results: [] };
+  if (isEmbedDryRun(ws.env.EMBED_DRY_RUN)) return { status: 'dry-run', results: [] };
   if (!spend) return { status: 'spend-required', results: [] };
 
   const env = ws.env;

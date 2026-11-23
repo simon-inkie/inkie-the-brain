@@ -19,13 +19,12 @@ export const AGENT = "tagent";
 
 export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 export const FIXTURES_DIR = join(REPO_ROOT, "test", "fixtures", "agy-workspace");
-const BUILD_CONTEXT_SH = join(
+const MEMORY_TOOLS = join(
   REPO_ROOT,
   "adapters",
   "openclaw",
   "hooks",
   "memory-tools",
-  "build-context.sh",
 );
 const BIN_DIR = join(REPO_ROOT, "adapters", "antigravity", "bin");
 
@@ -56,7 +55,9 @@ export async function setupAgyWorkspace(): Promise<AgyTestEnv> {
   await mkdir(workspaceDir, { recursive: true });
 
   // Real build-context.sh + stubs for its callees
-  await copyFile(BUILD_CONTEXT_SH, join(toolsDir, "build-context.sh"));
+  for (const file of ["build-context.sh", "_era-state.sh", "_era-state.mjs"]) {
+    await copyFile(join(MEMORY_TOOLS, file), join(toolsDir, file));
+  }
   await chmod(join(toolsDir, "build-context.sh"), 0o755);
   await writeFile(join(toolsDir, "_log.sh"), "log() { :; }\n");
   await writeFile(join(toolsDir, "compress-era.sh"), "#!/bin/bash\ntrue\n");

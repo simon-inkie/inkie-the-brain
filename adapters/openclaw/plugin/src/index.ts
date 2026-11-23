@@ -6,6 +6,8 @@
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { TheBrainEngine, parseConfig } from "../../../../core/context-engine/index.js";
 
 export { TheBrainEngine, sliceRecent, approxChars, readInjectedMemoryBlock, parseConfig, DEFAULT_CONFIG } from "../../../../core/context-engine/index.js";
@@ -25,8 +27,19 @@ export default definePluginEntry({
     // in the exports map). Duck typing handles this at runtime.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     api.registerContextEngine("the-brain", (() => {
-      const cfg = parseConfig(pluginConfig, process.env.HOME);
+      const home = homedir();
+      const workspaceSelected = Boolean(process.env.WORKSPACE_ROOT?.trim());
+      const cfg = workspaceSelected
+        ? parseConfig(pluginConfig, home)
+        : parseConfig(pluginConfig, home, openClawLegacyMemoryPaths(home));
+      if (workspaceSelected) cfg.memoryRoot = "";
       return new TheBrainEngine(cfg);
     }) as any);
   },
 });
+
+function openClawLegacyMemoryPaths(home: string) {
+  const workspaceDir = resolve(process.env.WORKSPACE_DIR ?? join(home, ".openclaw", "workspace"));
+  const memoryRoot = resolve(workspaceDir, process.env.MEMORY_DIR || "memory");
+  return { workspaceDir, memoryRoot };
+}

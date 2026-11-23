@@ -5,8 +5,9 @@
  * before compaction destroys detail) funnel through `runObservation()`.
  */
 
-import { existsSync, mkdirSync, writeFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
+import { observationDryRun } from "../../../core/dry-run.mjs";
 import { resolve, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { log, makeTraceId } from "../../../core/log.js";
@@ -56,6 +57,7 @@ export async function runObservation(
   input: HookInput,
   opts: TriggerOptions,
 ): Promise<TriggerResult> {
+  if (observationDryRun()) return { fired: false, reason: "EMBED_DRY_RUN" };
   const traceId = makeTraceId(input.session_id);
   // Stash on opts so inner fn + spawned bash can reuse the same id.
   (opts as TriggerOptions & { traceId: string }).traceId = traceId;
@@ -162,17 +164,6 @@ async function runObservationInner(
       ? `[Note: ${skipped} older messages skipped — observing most recent ${capped.length}]\n\n`
       : "";
 
-  const label = opts.label ?? "obs";
-  const tmpFile = `/tmp/tb-${label}-${Date.now()}-${process.pid}.txt`;
-  try {
-    writeFileSync(tmpFile, header + transcript);
-  } catch (err) {
-    return {
-      fired: false,
-      reason: `failed to write temp file: ${(err as Error).message}`,
-    };
-  }
-
   const toolsDir = resolveToolsDir();
   const observeSh = join(toolsDir, "observe.sh");
   if (!existsSync(observeSh)) {
@@ -183,7 +174,7 @@ async function runObservationInner(
     (opts as TriggerOptions & { traceId?: string }).traceId ?? makeTraceId(input.session_id);
   try {
     mkdirSync(memoryDir, { recursive: true });
-    const child = spawn("bash", [observeSh, "--file", tmpFile], {
+    const child = spawn("bash", [observeSh], {
       cwd: dirname(memoryDir),
       env: {
         ...process.env,
@@ -193,7 +184,17 @@ async function runObservationInner(
         BRAIN_COMPONENT: "observe.sh",
       },
       detached: true,
-      stdio: "ignore",
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.stdin.once("error", reject);
+      child.once("spawn", () => {
+        child.stdin.end(header + transcript, (error?: Error | null) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
     });
     child.unref();
   } catch (err) {

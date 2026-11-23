@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../dry-run.mjs";
 import { closeSync, fstatSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import { bindWorkspaceStoreTarget } from '../workspace-collection.js';
@@ -94,7 +95,7 @@ export async function replayWorkspaceSession(
   requireCurrentPlan(digest, before.plan.planDigest);
   await verifyConcreteTarget(before);
   verifyPrefix(before);
-  if (before.ws.env.EMBED_DRY_RUN === 'true') return { status: 'dry-run', sources: [] };
+  if (isEmbedDryRun(before.ws.env.EMBED_DRY_RUN)) return { status: 'dry-run', sources: [] };
 
   const ws = { ...before.ws };
   let dryRun = false;
@@ -119,7 +120,7 @@ export async function replayWorkspaceSession(
     requireCurrentPlan(digest!, current.plan.planDigest);
     verifyPrefix(current);
     ws.env = current.ws.env;
-    dryRun = ws.env.EMBED_DRY_RUN === 'true';
+    dryRun = isEmbedDryRun(ws.env.EMBED_DRY_RUN);
     if (dryRun) return;
     const { applyFoundationEnv } = await import('../workspace-env.js');
     applyFoundationEnv({ workspace: current.ws, values: current.ws.env, warnings: [] });

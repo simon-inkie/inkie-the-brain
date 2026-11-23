@@ -50,9 +50,10 @@ describe("systemd unit installers", () => {
     expect(r.status).toBe(0);
     const unit = readFileSync(join(units, "the-brain-watcher.service"), "utf-8");
     expect(unit).toContain(`WorkingDirectory=${realpathSync(builtRoot)}`);
-    expect(unit).toContain(`ExecStart="${process.execPath}" "${join(realpathSync(builtRoot), "dist/daemon/watcher.js")}"`);
+    expect(unit).toMatch(/^ExecStart=:\/bin\/bash -c /m);
+    expect(unit).toContain(` watcher "${process.execPath}" "${join(realpathSync(builtRoot), "dist/daemon/watcher.js")}"`);
     expect(existsSync(join(home, "systemctl.log"))).toBe(false);
-    expect(unit).toContain("Environment=BRAIN_WATCH_EXTRAS=\n");
+    expect(unit).toContain("Environment=BRAIN_WATCH_EXTRAS_DEFAULT=\n");
     expect(unit).not.toMatch(/@\w+@/);
     expect(unit).not.toContain("%h/the-brain");
   });
@@ -61,7 +62,7 @@ describe("systemd unit installers", () => {
     const args = ["--root", builtRoot, "--unit-dir", units, "--no-enable", "--extras", "poke-agy"];
     expect(sh("install-watcher.sh", ...args).status).toBe(0);
     expect(readFileSync(join(units, "the-brain-watcher.service"), "utf-8")).toContain(
-      "BRAIN_WATCH_EXTRAS=poke-agy",
+      "BRAIN_WATCH_EXTRAS_DEFAULT=poke-agy",
     );
     expect(sh("install-watcher.sh", ...args).stdout).toMatch(/already current/);
   });

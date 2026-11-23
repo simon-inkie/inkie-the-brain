@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../core/dry-run.mjs";
 import { lstatSync } from 'node:fs';
 import { relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -79,7 +80,7 @@ export async function startWorkspaceWatcher(
   ws: Workspace, registry: WorkspaceIndexRegistry, spend: boolean, readRegistry: () => WorkspaceIndexRegistry,
   deps: WorkspaceWatcherDependencies = watcherDependencies,
 ) {
-  if (ws.env.EMBED_DRY_RUN === 'true') return { status: 'dry-run' as const };
+  if (isEmbedDryRun(ws.env.EMBED_DRY_RUN)) return { status: 'dry-run' as const };
   if (!spend) fail('WORKSPACE_WATCH_SPEND_REQUIRED', 'workspace watcher apply requires explicit spend opt-in');
   const target = workspaceExecutionTarget(ws, registry);
   const options = await openWorkspaceExecution(ws, target, true, deps);

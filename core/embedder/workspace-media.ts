@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../dry-run.mjs";
 export { getMimeType } from '../workspace-file-events.js';
 import type { WorkspaceMediaUnit } from '../indexer/workspace-ingest.js';
 
@@ -12,7 +13,7 @@ export interface WorkspaceMediaCapability {
 export function workspaceGeminiMedia(
   env: NodeJS.ProcessEnv, dimensions: number,
 ): WorkspaceMediaCapability | undefined {
-  if (env.EMBED_DRY_RUN === 'true') return undefined;
+  if (isEmbedDryRun(env.EMBED_DRY_RUN)) return undefined;
   const provider = (env.EMBED_PROVIDER || 'gemini').trim().toLowerCase();
   const model = env.EMBED_MODEL || 'gemini-embedding-2-preview';
   const apiKey = env.GEMINI_API_KEY;

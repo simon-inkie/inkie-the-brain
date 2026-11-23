@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../dry-run.mjs";
 import { closeSync, lstatSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { classifyWorkspaceFileEvent, type WorkspacePathKind } from '../workspace-file-events.js';
@@ -109,7 +110,7 @@ export function createWorkspaceRemovalEngine(
   let attempts: { time: number; count: number }[] = [];
 
   return async ({ path, entry, source, generation }) => {
-    if (ws.env.EMBED_DRY_RUN === 'true') return { status: 'dry-run' };
+    if (isEmbedDryRun(ws.env.EMBED_DRY_RUN)) return { status: 'dry-run' };
     checkLimits(limits);
     const target = Object.freeze({
       qdrantUrl: requestedTarget.qdrantUrl, collections: Object.freeze([...requestedTarget.collections]),

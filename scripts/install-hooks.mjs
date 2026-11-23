@@ -18,14 +18,15 @@
  */
 import {
   existsSync, mkdirSync, readFileSync, renameSync, copyFileSync,
-  realpathSync, statSync, openSync, fchmodSync, writeFileSync, closeSync, unlinkSync,
+  realpathSync, statSync, lstatSync, openSync, fchmodSync, writeFileSync, closeSync, unlinkSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
-import { fileURLToPath } from "node:url";
-import { mergeHooks, HOOK_SPECS, SettingsShapeError } from "./lib/merge-hooks.mjs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const entry = resolve(process.argv[1] ?? fileURLToPath(import.meta.url));
+const root = realpathSync(resolve(dirname(entry), ".."));
+const allowExternalDist = true;
 
 function fail(code, msg) {
   console.error(`install-hooks: ${msg}`);
@@ -49,12 +50,32 @@ for (let i = 0; i < argv.length; i++) {
 // Write through a symlink (dotfile managers) instead of replacing it.
 if (existsSync(settingsPath)) settingsPath = realpathSync(settingsPath);
 
-const binDir = join(dist, "bin");
-for (const spec of HOOK_SPECS) {
-  if (!existsSync(join(binDir, spec.script))) {
-    fail(2, `${join(binDir, spec.script)} not found; run pnpm build first`);
+const distPath = relative(root, dist);
+if (isAbsolute(distPath) || distPath === ".." || distPath.startsWith(`..${sep}`)) {
+  if (!allowExternalDist) fail(2, `adapter must be inside the package: ${dist}`);
+  // A source checkout may explicitly select another installation. Resolve the
+  // chosen parent once, including system aliases such as /var on macOS.
+  try {
+    dist = join(realpathSync(dirname(dist)), basename(dist));
+  } catch {
+    fail(2, `adapter directory missing or invalid: ${dist}`);
   }
 }
+
+function requireLocalFile(path) {
+  try {
+    if (lstatSync(path).isFile() && realpathSync(path) === path) return path;
+  } catch {
+    // Missing and unreadable files use the same prerequisite diagnostic.
+  }
+  fail(2, `${path} not found or invalid; run pnpm build or reinstall the package`);
+}
+
+requireLocalFile(join(root, "scripts/install-hooks.mjs"));
+const mergeHelper = requireLocalFile(join(root, "scripts/lib/merge-hooks.mjs"));
+const { mergeHooks, HOOK_SPECS, SettingsShapeError } = await import(pathToFileURL(mergeHelper));
+const binDir = join(dist, "bin");
+for (const spec of HOOK_SPECS) requireLocalFile(join(binDir, spec.script));
 
 let settings = {};
 let existed = false;

@@ -1,18 +1,17 @@
 import {
   readFileSync,
-  writeFileSync,
   existsSync,
   mkdirSync,
   openSync,
   fstatSync,
   closeSync,
   renameSync,
-  unlinkSync,
 } from "fs";
-import { execFile } from "child_process";
-import { join } from "path";
+import { execFile, type ExecFileOptions } from "child_process";
+import { join, resolve } from "path";
 import { homedir } from "os";
 import { fileURLToPath } from "url";
+import { observationDryRun } from "../../../../../core/dry-run.mjs";
 
 import {
   SESSION_CHECK_INTERVAL,
@@ -21,7 +20,6 @@ import {
   readState,
   readTranscriptFromOffset,
   shouldSkipMessage,
-  sanitiseSessionKey,
   loadPointer,
   savePointer,
   type Pointer,
@@ -43,9 +41,12 @@ export {
 
 // --- Config ---
 
-const WORKSPACE =
-  process.env.WORKSPACE_DIR ?? join(homedir(), ".openclaw", "workspace");
-const STATE_FILE = join(WORKSPACE, "memory", "observer-state.json");
+const WORKSPACE = resolve(
+  process.env.WORKSPACE_DIR ?? join(homedir(), ".openclaw", "workspace"),
+);
+const WORKSPACE_SELECTED = Boolean(process.env.WORKSPACE_ROOT?.trim());
+const MEMORY_DIR = resolve(WORKSPACE, process.env.MEMORY_DIR || "memory");
+const STATE_FILE = join(WORKSPACE_SELECTED ? join(WORKSPACE, "memory") : MEMORY_DIR, "observer-state.json");
 const POINTERS_DIR = join(WORKSPACE, "memory", "observer-pointers");
 const LEGACY_BUFFER_FILE = join(WORKSPACE, "memory", "observer-buffer.json");
 const SESSIONS_FILE = join(
@@ -177,8 +178,25 @@ function resolveOrCreatePointer(sessionKey: string): Pointer {
 function shellEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
+    ...(WORKSPACE_SELECTED ? {} : {
+      WORKSPACE_DIR: WORKSPACE,
+      MEMORY_DIR,
+    }),
     PATH: (process.env.PATH ?? "") + ":" + join(homedir(), ".local", "bin"),
   };
+}
+
+function runShellHelper(
+  helper: string,
+  options: ExecFileOptions,
+  callback: (error: Error | null, stdout: string, stderr: string) => void,
+  input?: string,
+): void {
+  const child = execFile("bash", [helper], { ...options, encoding: "utf8" }, callback);
+  child.stdin?.on("error", () => {
+    console.error("[io-observer] shell helper closed its input");
+  });
+  child.stdin?.end(input);
 }
 
 // --- In-flight tracking per session key ---
@@ -230,17 +248,12 @@ function triggerObservation(pointer: Pointer): void {
       ? `[Note: ${skipped} older messages skipped — observing most recent ${capped.length}]\n\n`
       : "";
 
-  // Write temp file
-  const tmpFile = `/tmp/obs-input-${Date.now()}-${sanitiseSessionKey(pointer.sessionKey)}.txt`;
-  writeFileSync(tmpFile, header + transcript);
-
   console.error(
     `[io-observer] ${pointer.sessionKey}: observing ${capped.length} messages from transcript (offset ${pointer.lastObservedOffset} → ${newOffset})`,
   );
 
-  execFile(
-    "bash",
-    [OBSERVE_SH, "--file", tmpFile],
+  runShellHelper(
+    OBSERVE_SH,
     { timeout: 60_000, cwd: WORKSPACE, env: shellEnv() },
     (err, stdout, stderr) => {
       inFlightKeys.delete(pointer.sessionKey);
@@ -263,16 +276,10 @@ function triggerObservation(pointer: Pointer): void {
         console.error(`[io-observer] ${stdout.trim()}`);
       }
 
-      // Try to clean up temp file
-      try {
-        unlinkSync(tmpFile);
-      } catch {
-        /* non-critical */
-      }
-
       // Check if reflection is due
       checkReflection();
     },
+    header + transcript,
   );
 }
 
@@ -286,9 +293,8 @@ function checkReflection(): void {
   const chars = state.unprocessedObservationChars ?? 0;
 
   if (count >= countThreshold || chars >= charThreshold) {
-    execFile(
-      "bash",
-      [REFLECT_SH],
+    runShellHelper(
+      REFLECT_SH,
       { timeout: 120_000, cwd: WORKSPACE, env: shellEnv() },
       (err, stdout, stderr) => {
         if (err) {
@@ -327,17 +333,13 @@ function migrateLegacyBuffer(): void {
         )
         .join("\n\n");
 
-      const tmpFile = `/tmp/obs-migration-${Date.now()}.txt`;
-      writeFileSync(tmpFile, transcript);
-
       console.error(
         `[io-observer] Flushing ${buffer.length} buffered messages as final buffer observation...`,
       );
 
       // Synchronous-ish: fire and forget, the pointer will be created regardless
-      execFile(
-        "bash",
-        [OBSERVE_SH, "--file", tmpFile],
+      runShellHelper(
+        OBSERVE_SH,
         { timeout: 60_000, cwd: WORKSPACE, env: shellEnv() },
         (err) => {
           if (err) {
@@ -348,12 +350,8 @@ function migrateLegacyBuffer(): void {
           } else {
             console.error("[io-observer] Migration flush complete");
           }
-          try {
-            unlinkSync(tmpFile);
-          } catch {
-            /* non-critical */
-          }
         },
+        transcript,
       );
     }
 
@@ -399,13 +397,16 @@ function migrateLegacyBuffer(): void {
 
 // --- Init ---
 
-migrateLegacyBuffer();
-mkdirSync(POINTERS_DIR, { recursive: true });
-console.error(`[io-observer] Transcript-pointer mode. Pointers dir: ${POINTERS_DIR}`);
+if (!observationDryRun()) {
+  migrateLegacyBuffer();
+  mkdirSync(POINTERS_DIR, { recursive: true });
+  console.error(`[io-observer] Transcript-pointer mode. Pointers dir: ${POINTERS_DIR}`);
+}
 
 // --- Hook handler ---
 
 export default function handler(event: Record<string, unknown>): void {
+  if (observationDryRun()) return;
   try {
     const type = event.type as string | undefined;
     const action = event.action as string | undefined;

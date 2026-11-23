@@ -84,21 +84,24 @@ describe("agy Stop hook", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("refreshes the silo MEMORY.md splice at turn end via the build-context path", async () => {
+  it("refreshes generated silo context at turn end and preserves authored memory", async () => {
     const memoryMd = join(env.siloDir, "MEMORY.md");
-    expect(await readFile(memoryMd, "utf-8")).toContain("stale spliced content");
+    const authoredBefore = await readFile(memoryMd);
+    expect(authoredBefore.toString("utf-8")).toContain("stale spliced content");
+    const generated = join(env.memoryDir, ".brain-live.md");
+    expect(await readOrNull(generated)).toBeNull();
 
     const event = await eventFromFixture("stop-event.json", env);
     runHook("on-stop.sh", event, env);
 
-    // build-context.sh is spawned detached — poll for the splice.
+    // build-context.sh is spawned detached. Poll for the published file.
     expect(
       await waitFor(async () =>
-        ((await readOrNull(memoryMd)) ?? "").includes("Live Observation Context"),
+        ((await readOrNull(generated)) ?? "").includes("Live Observation Context"),
       ),
     ).toBe(true);
-    const after = await readFile(memoryMd, "utf-8");
-    expect(after).not.toContain("stale spliced content");
+    expect(await readFile(generated, "utf-8")).not.toContain("stale spliced content");
+    expect(await readFile(memoryMd)).toEqual(authoredBefore);
   });
 
   it("fails open on malformed stdin", async () => {

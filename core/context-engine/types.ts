@@ -30,16 +30,16 @@ export interface TheBrainConfig {
 
   /**
    * How to source the injected memory block.
-   * - "memory-core" (default): don't inject, rely on OpenClaw's memory-core.
-   * - "file": read MEMORY.md's IO_LIVE section directly and inject.
+   * - "memory-core" (default): inject generated Brain context. OpenClaw handles MEMORY.md.
+   * - "file": prefer generated Brain context, with a legacy MEMORY.md fallback.
    * - "none": don't inject at all.
    */
   memoryBlockSource: "memory-core" | "file" | "none";
 
-  /** Path to memory root dir. Used only when memoryBlockSource === "file". */
+  /** Directory containing the generated .brain-live.md in memory-core and file modes. */
   memoryRoot: string;
 
-  /** Path to MEMORY.md. Used only when memoryBlockSource === "file". */
+  /** Legacy MEMORY.md fallback path. Used only in file mode when .brain-live.md is absent. */
   memoryFile: string;
 
   /** Emit per-turn debug log line with stats. Default false. */

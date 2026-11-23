@@ -81,7 +81,7 @@ describe.skipIf(!supported)('workspace watcher execution', () => {
   });
 
   it('fences dry-run before touching mounted roots, the store, ledger or subscription', async () => {
-    const s = setup({ EMBED_DRY_RUN: 'true' });
+    const s = setup({ EMBED_DRY_RUN: 'on' });
     s.ledger();
     const before = s.state();
     await expect(s.start()).resolves.toEqual({ status: 'dry-run' });

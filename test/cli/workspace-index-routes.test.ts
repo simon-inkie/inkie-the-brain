@@ -135,7 +135,7 @@ describe.skipIf(!supported)('workspace reindex apply routes', () => {
   });
 
   it('fences dry-run before opening the store or writing any state', async () => {
-    const s = setup({ EMBED_DRY_RUN: 'true' });
+    const s = setup({ EMBED_DRY_RUN: 'TRUE' });
     s.ledger();
     const before = s.state();
     for (const spend of [false, true]) await expect(s.apply(spend)).resolves.toEqual({ status: 'dry-run', sources: [] });

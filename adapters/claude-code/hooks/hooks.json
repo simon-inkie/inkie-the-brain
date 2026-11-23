@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/user-prompt-submit.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/user-prompt-submit.sh\"",
             "timeout": 5,
             "async": false
           }
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/on-stop.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/on-stop.sh\"",
             "timeout": 5,
             "async": false
           }
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/on-pre-compact.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/on-pre-compact.sh\"",
             "timeout": 10,
             "async": false
           }
@@ -41,7 +41,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/bin/on-pre-compact.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/on-pre-compact.sh\"",
             "timeout": 10,
             "async": false
           }

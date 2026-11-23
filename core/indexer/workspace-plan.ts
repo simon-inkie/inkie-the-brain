@@ -69,7 +69,7 @@ export async function handleWorkspaceIndexEntrypoint(
     throw new Error('Workspace indexing requires an externally set WORKSPACE_ROOT');
 
   const selector = process.env.BRAIN_RUNTIME_CONFIG;
-  const foundation = loadFoundationEnv();
+  const foundation = loadFoundationEnv(process.env, entrypoint === 'watcher');
   const ws = foundation.workspace;
   if (operator && ws) {
     const callerEnv = { ...process.env };

@@ -43,7 +43,7 @@ export class TheBrainEngine {
 
   /**
    * Assemble model context: slice to the last N messages, optionally
-   * inject a memory block from MEMORY.md's IO_LIVE section.
+   * inject the configured memory block.
    */
   async assemble(params: {
     sessionId: string;

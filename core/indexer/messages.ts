@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../dry-run.mjs";
 import { readFile, readdir, stat } from "fs/promises";
 import { createReadStream } from "fs";
 import { createInterface } from "readline";
@@ -557,7 +558,7 @@ async function indexCCSession(
 
   if (fullReEmbed) {
     // Delete all existing points for this session, then embed from scratch.
-    if (process.env.EMBED_DRY_RUN !== "true") {
+    if (!isEmbedDryRun(process.env.EMBED_DRY_RUN)) {
       await client.delete(config.collections.messages, {
         wait: true,
         filter: { must: [{ key: "source", match: { value: sourceValue } }] },
@@ -720,7 +721,7 @@ async function indexCCSession(
   }));
 
   // Upsert in batches (skip when dry-run)
-  if (process.env.EMBED_DRY_RUN !== "true") {
+  if (!isEmbedDryRun(process.env.EMBED_DRY_RUN)) {
     for (let i = 0; i < points.length; i += batchSize) {
       const batch = points.slice(i, i + batchSize);
       await client.upsert(collection, { wait: true, points: batch });

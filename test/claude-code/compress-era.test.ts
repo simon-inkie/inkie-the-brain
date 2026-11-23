@@ -78,6 +78,7 @@ COUNTER_FILE="\${FAKE_CLAUDE_COUNTER:-/tmp/fake-claude-counter-$$}"
 COUNT=\$(cat "\$COUNTER_FILE" 2>/dev/null || echo 0)
 COUNT=\$((COUNT + 1))
 echo "\$COUNT" > "\$COUNTER_FILE"
+if [ -n "\${FAKE_CLAUDE_INPUT-}" ]; then cat >> "\$FAKE_CLAUDE_INPUT"; fi
 
 MODE="\${FAKE_CLAUDE_MODE:-short}"
 SHORT_FILE="${shortFile}"
@@ -139,10 +140,16 @@ beforeEach(() => {
   promptsDir = join(memoryDir, "prompts");
   binDir = join(testDir, "bin");
   counterFile = join(testDir, "claude-call-count");
-  reflectionFile = join(testDir, "reflection-2026-06-19.md");
+  reflectionFile = join(testDir, "2026-06-19-reflection.md");
 
   mkdirSync(promptsDir, { recursive: true });
   mkdirSync(binDir, { recursive: true });
+
+  writeFileSync(join(memoryDir, "live-state.json"), JSON.stringify({
+    hotReflectionCount: 3,
+    eraCompressionLevel: 0,
+    eraCoverageThroughReflectionDate: null,
+  }));
 
   // Stub level-0 prompt
   writeFileSync(join(promptsDir, "compress-era-level-0.md"), LEVEL_0_STUB);
@@ -169,14 +176,19 @@ afterEach(() => {
  */
 async function runCompressEra(
   envOverrides: Record<string, string> = {},
+  input = reflectionFile,
 ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   try {
     const { stdout, stderr } = await execFileAsync(
       "bash",
-      [COMPRESS_ERA_SH, "0", reflectionFile],
+      [COMPRESS_ERA_SH, "0", input],
       {
         env: {
           ...process.env,
+          HOME: testDir,
+          TMPDIR: testDir,
+          BRAIN_MODEL_CLI: "claude",
+          BRAIN_ENV_FILE: "",
           PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
           MEMORY_DIR: memoryDir,
           BRAIN_LOG_LEVEL: "error",
@@ -197,9 +209,14 @@ async function runCompressEra(
   }
 }
 
+function eraDirectory(): string {
+  const pointer = readFileSync(join(memoryDir, ".era-current"), "utf8");
+  expect(pointer).toMatch(/^\.era-gen\.[A-Za-z0-9_-]+\n$/);
+  return join(memoryDir, pointer.trim());
+}
+
 function eraContent(): string {
-  const eraFile = join(memoryDir, "era-summary.md");
-  return existsSync(eraFile) ? readFileSync(eraFile, "utf-8") : "";
+  return readFileSync(join(eraDirectory(), "era-summary.md"), "utf8");
 }
 
 // ---------------------------------------------------------------------------
@@ -216,8 +233,95 @@ describe("compress-era.sh — byte-cap re-distill loop", () => {
     const era = eraContent();
     expect(era).toBeTruthy();
     expect(era).toContain("Short era summary");
+    const generation = eraDirectory();
+    const metadata = JSON.parse(readFileSync(join(generation, "era-summary.meta.json"), "utf8"));
+    const state = JSON.parse(readFileSync(join(generation, "live-state.json"), "utf8"));
+    expect(metadata.coverageLatestReflectionDate).toBe("2026-06-19");
+    expect(metadata).toMatchObject({ source: "direct", latestInputReflectionDate: "2026-06-19" });
+    expect(state).toMatchObject({
+      hotReflectionCount: 3,
+      eraCompressionLevel: 0,
+      eraCoverageThroughReflectionDate: null,
+    });
+    expect(JSON.parse(readFileSync(join(memoryDir, "live-state.json"), "utf8")).eraCoverageThroughReflectionDate).toBeNull();
     // Should NOT have entered the cap loop
     expect(stderr).not.toContain("re-distill");
+  });
+
+  it("folds a direct glob in filename order and reports its newest input date", async () => {
+    const latest = join(testDir, "2026-06-21-reflection.md");
+    const earliest = join(testDir, "2026-06-02-reflection.md");
+    writeFileSync(latest, "Latest synthetic reflection.\n");
+    writeFileSync(earliest, "Earliest synthetic reflection.\n");
+    const capture = join(testDir, "model-input");
+    const run = await runCompressEra({ FAKE_CLAUDE_INPUT: capture }, join(testDir, "2026-*-reflection.md"));
+    expect(run.exitCode, run.stderr).toBe(0);
+    const input = readFileSync(capture, "utf8");
+    const headings = [...input.matchAll(/^--- Reflection: (.+) ---$/gm)].map(match => match[1]);
+    expect(headings).toEqual(["2026-06-02-reflection", "2026-06-19-reflection", "2026-06-21-reflection"]);
+    expect(JSON.parse(readFileSync(join(eraDirectory(), "era-summary.meta.json"), "utf8"))).toMatchObject({
+      source: "direct", latestInputReflectionDate: "2026-06-21", coverageLatestReflectionDate: "2026-06-21",
+    });
+  });
+
+  it("leaves current coverage untouched for external input sharing a registered basename", async () => {
+    const registered = join(memoryDir, "reflections");
+    mkdirSync(registered);
+    writeFileSync(join(registered, "2026-06-19-reflection.md"), "Different in-silo reflection.\n");
+    const capture = join(testDir, "model-input");
+    const run = await runCompressEra({ FAKE_CLAUDE_INPUT: capture });
+    expect(run.exitCode, run.stderr).toBe(0);
+    expect(readFileSync(capture, "utf8")).toContain("Some work happened.");
+    expect(JSON.parse(readFileSync(join(eraDirectory(), "live-state.json"), "utf8"))).toEqual({
+      hotReflectionCount: 3, eraCompressionLevel: 0, eraCoverageThroughReflectionDate: null,
+    });
+  });
+
+  it("refuses a missing literal reflection without a model call or publication", async () => {
+    const initial = await runCompressEra();
+    expect(initial.exitCode, initial.stderr).toBe(0);
+    const selected = eraDirectory();
+    const members = ["era-summary.md", "era-summary.meta.json", "live-state.json"];
+    const originals = members.map(name => readFileSync(join(selected, name), "utf8"));
+    const missing = join(testDir, "2026-06-20-missing.md");
+    const run = await runCompressEra({}, missing);
+    expect(run.exitCode, run.stderr).toBe(3);
+    expect(run.stderr).toContain("reflection input is unavailable");
+    expect(run.stderr).toContain(missing);
+    expect(readCounter()).toBe(1);
+    expect(eraDirectory()).toBe(selected);
+    expect(members.map(name => readFileSync(join(selected, name), "utf8"))).toEqual(originals);
+  });
+
+  it.each(["failed read", "whitespace-only body"])("refuses a fusion batch with a %s before the model call", async mode => {
+    const initial = await runCompressEra();
+    expect(initial.exitCode, initial.stderr).toBe(0);
+    const selected = eraDirectory();
+    const members = ["era-summary.md", "era-summary.meta.json", "live-state.json"];
+    const originals = members.map(name => readFileSync(join(selected, name), "utf8"));
+    const bad = join(testDir, "2026-06-20-reflection.md");
+    writeFileSync(bad, mode === "failed read" ? "Synthetic unreadable input.\n" : " \t\n");
+    if (mode === "failed read") {
+      writeFileSync(join(binDir, "cat"), `#!/bin/bash
+if [ "${"$"}#" -eq 1 ] && [ "${"$"}1" = "${"$"}BAD_REFLECTION" ]; then
+  printf 'partial read\n'
+  exit 74
+fi
+exec /bin/cat "${"$"}@"
+`, { mode: 0o755 });
+    }
+    const capture = join(testDir, "batch-input");
+    const run = await runCompressEra({
+      BAD_REFLECTION: bad, FAKE_CLAUDE_INPUT: capture, ERA_COMPRESS_BATCH_SIZE: "1",
+    }, join(testDir, "2026-*-reflection.md"));
+    expect(run.exitCode, run.stderr).toBe(3);
+    expect(run.stderr).toContain("reflection body could not be read or was empty");
+    expect(run.stderr).toContain("era fusion failed on batch 2");
+    expect(readCounter()).toBe(2); // Initial direct call and the first, valid batch.
+    expect(readFileSync(capture, "utf8")).toContain("Some work happened.");
+    expect(readFileSync(capture, "utf8")).not.toContain("2026-06-20-reflection");
+    expect(eraDirectory()).toBe(selected);
+    expect(members.map(name => readFileSync(join(selected, name), "utf8"))).toEqual(originals);
   });
 
   it("re-distills over-cap candidate: calls claude twice, final result under cap", async () => {
