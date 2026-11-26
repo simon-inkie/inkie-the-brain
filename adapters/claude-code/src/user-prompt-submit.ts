@@ -27,12 +27,13 @@ for (const envPath of [
   resolve(homedir(), "io-data", ".env"),
 ]) {
   if (process.env.BRAIN_ONE_SHOT_SESSION === "1") break;
+  if (workspaceSelected) break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {
       const match = line.match(/^([^#]\w*)=(.+)$/);
-      if (match && !process.env[match[1]]) {
+      if (match && match[1] !== "WORKSPACE_ROOT" && !process.env[match[1]]) {
         process.env[match[1]] = match[2].trim();
       }
     }

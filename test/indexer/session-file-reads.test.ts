@@ -45,7 +45,6 @@ import { atomicStateFsMock } from "./atomic-state-fs-mock.js";
 // ---------------------------------------------------------------------------
 
 const STATE_FILE = "/fake/state/message-index-state.json";
-const LEDGER_PATH = "/fake/state/no-such-embed-spend-ledger.json";
 const PROJECT_DIR = "-home-test-user-agents-alpha";
 const AGENT = "alpha";
 const SESSION_ID = "session-under-test";
@@ -252,7 +251,9 @@ async function makeHarness(filePath: string, maxEmbedsPerTick = 5000) {
 describe("reading a session transcript off disk", () => {
   beforeEach(() => {
     vi.resetModules();
-    process.env.EMBED_SPEND_LEDGER_PATH = LEDGER_PATH;
+    const ledgerDir = mkdtempSync(join(tmpdir(), "brain-legacy-spend-fixture-"));
+    fixtureDirs.push(ledgerDir);
+    process.env.EMBED_SPEND_LEDGER_PATH = join(ledgerDir, "spend.json");
     delete process.env.EMBED_DRY_RUN;
     delete process.env.GEMINI_API_KEY;
   });

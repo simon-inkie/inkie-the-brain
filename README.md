@@ -247,10 +247,12 @@ The brain reads `~/.the-brain/.env` at startup, because hooks run in a sandboxed
 | `BRAIN_OBS_VIA_SESSIONSTART` | unset | `1` moves the observation block from the per-turn hook to the cached `SessionStart` prefix. |
 | `EMBED_DRY_RUN` | `false` | `true` returns zero-vectors, makes no embedding calls (so needs no key) and skips Qdrant mutations. Legacy indexing, cross-linking and the watcher skip their work. Legacy search and stats can read existing collections, and the SDK can make a read-only compatibility request. |
 | `MAX_EMBEDS_PER_TICK` | `5000` | Hard kill switch, shared across text, image, PDF and audio paths. Exceeding it halts the tick loudly instead of bleeding cost quietly. |
+| `OPENCLAW_MAX_EMBEDS_PER_DAY` | `MAX_EMBEDS_PER_TICK` | Maximum application-level hosted embedding attempts across OpenClaw messages and processes for the UTC day. Counts retries and excludes redirects followed by the transport. |
 | `EMBED_DAILY_BUDGET_USD` | `5` | Soft daily threshold in USD. Crossing it warns once per process per day; it does not halt. |
 | `EMBED_DAILY_HARD_CAP_USD` | `20` | Hard daily threshold in USD. Crossing it halts the tick. |
 | `EMBED_SPEND_LEDGER_PATH` | `~/.the-brain/logs/embed-spend-ledger.json` | The rolling spend ledger, in UTC day buckets, pruned at 30 days. |
 | `GEMINI_EMBED_USD_PER_1K_TOKENS` | `0.00019` | Cost rate the ledger prices against. Override if pricing changes. |
+| `OPENAI_EMBED_USD_PER_1K_TOKENS` | `0.001` | Positive estimated rate for metered OpenAI-compatible legacy text requests. Set it for your endpoint. |
 | `EMBED_MAX_RETRIES` | `6` | Retries with exponential backoff on 429 and transient 5xx. |
 | `BRAIN_MESSAGES_COLLECTION` | `io-messages` | Build a transcript re-index into a fresh collection. |
 | `BRAIN_MESSAGE_INDEX_STATE` | under the state dir | Fresh state file for that rebuild, so it is a clean index rather than a delta. |
@@ -280,11 +282,13 @@ EMBED_DOCUMENT_PREFIX=search_document:
 
 (after `ollama pull nomic-embed-text`).
 
+Legacy text embedding to an unkeyed loopback endpoint needs no spend ledger. Requests refuse redirects. Authenticated and remote endpoints reserve estimated spend for each application-level attempt, including retries. Redirects followed by the transport are excluded from the ledger.
+
 Notes:
 
 - **Dimensions are fixed per collection.** `EMBED_DIMENSIONS` must equal the model's output size. A wrong size fails loudly on the first call. Switching provider or model on an install that already has collections needs a fresh set: the old vectors are not comparable, and Qdrant fixes the size at creation.
 - **Images, PDFs and audio stay Gemini-only.** Text, observations, reflections and transcripts go through the seam; the asset pipeline (`core/embedder/assets.ts`) still needs `GEMINI_API_KEY`.
-- **Spend tracking is Gemini's.** Only the `gemini` provider is priced by the ledger; a hosted `openai` provider is not priced or capped by dollar amount, only by the per-tick kill switch. The per-tick kill switch applies to every provider.
+- **Estimated spend applies to metered providers.** The per-tick kill switch applies to every provider. OpenClaw also limits hosted attempts across messages and processes using the UTC-day ledger.
 
 ---
 

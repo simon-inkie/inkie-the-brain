@@ -61,6 +61,7 @@ export async function resolve(specifier, context, nextResolve) {
   if (path === 'core/qdrant/write-gate.ts' && context.parentURL === repo + 'core/qdrant/workspace-read.ts' &&
       ['compare', 'apply', 'provision'].includes(mode)) return resolved;
   if (path === 'core/qdrant/workspace-write.ts' && mode === 'apply') return resolved;
+  if (path === 'core/embedder/provider-config.ts') return resolved;
   if (mode === 'apply' && path === 'core/embedder/provider.ts') return fixture('provider.mjs');
   if (['apply', 'dry-run'].includes(mode) && /^(?:daemon\/workspace-watcher\.ts|core\/(?:indexer\/workspace-execution\.ts|workspace-lock\.ts|embedder\/workspace-[\w-]+\.ts))$/.test(path))
     return resolved;

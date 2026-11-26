@@ -28,6 +28,10 @@ export async function ensureCollections(names = Object.values(config.collections
   if (isQdrantDryRun()) return;
   const collections = await client.getCollections();
   const existing = new Set(collections.collections.map((c) => c.name));
+  if (names.some(name => !existing.has(name))) {
+    const { aliases } = await client.getAliases();
+    for (const alias of aliases) existing.add(alias.alias_name);
+  }
 
   for (const name of names) {
     if (!existing.has(name)) {

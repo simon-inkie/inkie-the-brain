@@ -217,6 +217,7 @@ export function ledgerRouteFixture() {
     const branch = workspaceRouteChild(dir, {
       ...f.env, BRAIN_RUNTIME_CONFIG: 'runtime.json', BRAIN_ENV_FILE: envFile,
       EMBED_DRY_RUN: 'false', EMBED_DIMENSIONS: '2', GEMINI_EMBED_USD_PER_1K_TOKENS: '125',
+      GEMINI_API_KEY: 'fixture-embedding-key',
       FIXTURE_INDEX: ws.indexDir, FIXTURE_POINTS: points, FIXTURE_COLLECTIONS: JSON.stringify(collections),
       FIXTURE_ALIASES: '[]',
     }, collections, effects);

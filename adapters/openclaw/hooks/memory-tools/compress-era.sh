@@ -54,6 +54,10 @@ CAP_PROMPT_FILE="$PROMPTS_DIR/compress-era-cap.md"
 # shot, so we fold in batches, accumulating the summary forward. The common lazy
 # path (1–3 newly-aged elders) is one batch = one call = no behaviour change.
 ERA_COMPRESS_BATCH_SIZE="${ERA_COMPRESS_BATCH_SIZE:-30}"
+if [[ ! "$ERA_COMPRESS_BATCH_SIZE" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    echo "Error: ERA_COMPRESS_BATCH_SIZE must be a positive decimal integer of up to nine digits" >&2
+    exit 1
+fi
 
 # --- Argument parsing ---
 

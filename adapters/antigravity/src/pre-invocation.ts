@@ -33,12 +33,13 @@ for (const envPath of [
   resolve(homedir(), ".the-brain", ".env"),
   resolve(homedir(), "io-data", ".env"),
 ]) {
+  if (process.env.WORKSPACE_ROOT?.trim()) break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {
       const match = line.match(/^([^#]\w*)=(.+)$/);
-      if (match && !process.env[match[1]]) {
+      if (match && match[1] !== "WORKSPACE_ROOT" && !process.env[match[1]]) {
         process.env[match[1]] = match[2].trim();
       }
     }
@@ -47,7 +48,10 @@ for (const envPath of [
   }
 }
 
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import {
+  closeSync, constants, existsSync, fchmodSync, fstatSync, mkdirSync,
+  mkdtempSync, openSync, renameSync, rmSync, statSync, writeFileSync,
+} from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { join, dirname } from "node:path";
@@ -185,25 +189,52 @@ async function renderLiveBlock(memoryDir: string): Promise<string> {
 
 function readCache(cacheFile: string): CacheEntry | null {
   try {
-    const parsed = JSON.parse(readFileSync(cacheFile, "utf-8"));
-    if (
-      typeof parsed?.turnKey === "number" &&
-      Array.isArray(parsed?.envelope?.injectSteps)
-    ) {
-      return parsed as CacheEntry;
-    }
+    if (!privateCacheDir(dirname(cacheFile))) return null;
+    const fd = openSync(cacheFile, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0)
+        return null;
+      const parsed = JSON.parse(readFileSync(fd, "utf-8"));
+      if (typeof parsed?.turnKey === "number" && Array.isArray(parsed?.envelope?.injectSteps))
+        return parsed as CacheEntry;
+    } finally { closeSync(fd); }
   } catch {
     /* missing or corrupt cache — render fresh */
   }
   return null;
 }
 
+function privateCacheDir(dir: string): boolean {
+  const user = process.getuid?.();
+  if (user === undefined) return false;
+  const parent = statSync(dirname(dir));
+  if (!parent.isDirectory() || parent.uid !== user || (parent.mode & 0o022) !== 0)
+    return false;
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const info = fstatSync(fd);
+    if (info.uid !== user || (info.mode & 0o022) !== 0) return false;
+    // Tighten an existing cache created by the older, public-mode writer.
+    if ((info.mode & 0o077) !== 0) fchmodSync(fd, 0o700);
+    return true;
+  } finally { closeSync(fd); }
+}
+
 function writeCache(cacheFile: string, entry: CacheEntry): void {
   try {
-    mkdirSync(dirname(cacheFile), { recursive: true });
-    const tmp = `${cacheFile}.tmp`;
-    writeFileSync(tmp, JSON.stringify(entry));
-    renameSync(tmp, cacheFile);
+    const dir = dirname(cacheFile);
+    if (!existsSync(dir)) {
+      try { mkdirSync(dir, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    }
+    if (!privateCacheDir(dir)) return;
+    const staging = mkdtempSync(join(dir, ".publish-"));
+    try {
+      const tmp = join(staging, "entry");
+      writeFileSync(tmp, JSON.stringify(entry), { flag: "wx", mode: 0o600 });
+      renameSync(tmp, cacheFile);
+    } finally { rmSync(staging, { force: true, recursive: true }); }
   } catch {
     /* cache write failure is non-fatal — next call re-renders */
   }

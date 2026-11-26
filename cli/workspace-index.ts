@@ -92,27 +92,13 @@ export async function searchWorkspace(ws: Workspace, registry: WorkspaceIndexReg
   if (isEmbedDryRun(ws.env.EMBED_DRY_RUN)) return { status: 'dry-run', results: [] };
   if (!spend) return { status: 'spend-required', results: [] };
 
-  const env = ws.env;
-  const providerName = (env.EMBED_PROVIDER || 'gemini').trim().toLowerCase();
+  const env = { ...ws.env };
   const dimensions = Number(env.EMBED_DIMENSIONS || '768');
-  if (!Number.isSafeInteger(dimensions) || dimensions < 1 ||
-      (env.EMBED_MODEL !== undefined && !env.EMBED_MODEL.trim()) ||
-      (providerName === 'gemini' && !env.GEMINI_API_KEY?.trim()) ||
-      (providerName === 'openai' && !env.EMBED_MODEL?.trim()) ||
-      !['gemini', 'openai'].includes(providerName)) {
-    fail('WORKSPACE_QUERY_PROVIDER_INVALID', 'invalid embedding backend, credentials, model or dimensions');
-  }
-  if (providerName === 'openai' && env.EMBED_BASE_URL !== undefined) {
-    try { canonicalQdrantUrl(env.EMBED_BASE_URL); }
-    catch { fail('WORKSPACE_QUERY_PROVIDER_INVALID', 'invalid OpenAI-compatible embedding endpoint'); }
-  }
+  if (!Number.isSafeInteger(dimensions) || dimensions < 1)
+    fail('WORKSPACE_QUERY_PROVIDER_INVALID', 'invalid embedding dimensions');
   const { config } = await import('../core/config.js');
-  const { workspaceProviderOptions } = await import('../core/embedder/workspace-provider.js');
-  // Reuse the text estimate with the actual query prefix and no media capability.
-  const { spend: estimation } = workspaceProviderOptions({
-    ...env, EMBED_DRY_RUN: 'true', EMBED_DOCUMENT_PREFIX: providerName === 'openai' ? env.EMBED_QUERY_PREFIX : undefined,
-  }, dimensions);
-  const amount = estimation.estimate({ id: '', text, payload: {} });
+  const { estimateWorkspaceTextEmbedding } = await import('../core/embedder/workspace-provider.js');
+  const amount = estimateWorkspaceTextEmbedding(env, text, 'RETRIEVAL_QUERY', 'WORKSPACE_QUERY_PROVIDER_INVALID');
   const { createWorkspaceSpendTick, readWorkspaceLedger, readWorkspaceSpendCaps } =
     await import('../core/embedder/workspace-ledger.js');
   readWorkspaceSpendCaps(env);

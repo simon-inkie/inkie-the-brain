@@ -3,15 +3,17 @@ import { GoogleGenAI } from "@google/genai";
 import { config } from "../config.js";
 import { isDryRun, dryRunVector, chargeTick } from "./gate.js";
 import { getMimeType } from "./workspace-media.js";
+import { requireGeminiApiKey } from "./provider-config.js";
 export { getMimeType } from "./workspace-media.js";
 
 let ai: GoogleGenAI | null = null;
+let clientKey: string | undefined;
 
 function getClient(): GoogleGenAI {
-  if (!ai) {
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) throw new Error("GEMINI_API_KEY not set");
+  const apiKey = requireGeminiApiKey(process.env);
+  if (!ai || clientKey !== apiKey) {
     ai = new GoogleGenAI({ apiKey });
+    clientKey = apiKey;
   }
   return ai;
 }
@@ -25,11 +27,12 @@ const ASSET_EMBED_COST_USD = 0.0001;
  * Embed an image directly via Gemini Embedding 2's multimodal support.
  */
 export async function embedImage(imagePath: string): Promise<number[]> {
+  const client = isDryRun() ? undefined : getClient();
   // Gate: kill-switch + telemetry. chars=0 for binary asset (count-based cost).
   chargeTick(1, 0, ASSET_EMBED_COST_USD);
 
   // Dry-run: return zero-vector, no Gemini call
-  if (isDryRun()) {
+  if (!client) {
     console.error(`[embedder/assets] EMBED_DRY_RUN=true — skipping embedImage for ${imagePath}`);
     return dryRunVector();
   }
@@ -38,7 +41,7 @@ export async function embedImage(imagePath: string): Promise<number[]> {
   const base64 = data.toString("base64");
   const mimeType = getMimeType(imagePath);
 
-  const response = await getClient().models.embedContent({
+  const response = await client.models.embedContent({
     model: config.embeddingModel,
     contents: [
       {
@@ -64,11 +67,12 @@ export async function embedImageWithContext(
   imagePath: string,
   contextText: string
 ): Promise<number[]> {
+  const client = isDryRun() ? undefined : getClient();
   // Gate: kill-switch + telemetry. Use contextText.length for chars (text part is billable).
   chargeTick(1, contextText.length, ASSET_EMBED_COST_USD);
 
   // Dry-run: return zero-vector, no Gemini call
-  if (isDryRun()) {
+  if (!client) {
     console.error(`[embedder/assets] EMBED_DRY_RUN=true — skipping embedImageWithContext for ${imagePath}`);
     return dryRunVector();
   }
@@ -77,7 +81,7 @@ export async function embedImageWithContext(
   const base64 = data.toString("base64");
   const mimeType = getMimeType(imagePath);
 
-  const response = await getClient().models.embedContent({
+  const response = await client.models.embedContent({
     model: config.embeddingModel,
     contents: [
       {
@@ -167,11 +171,12 @@ export async function extractPdfPages(
  * Accepts a file path or a raw Buffer.
  */
 export async function embedPdf(pathOrBuffer: string | Buffer): Promise<number[]> {
+  const client = isDryRun() ? undefined : getClient();
   // Gate: kill-switch + telemetry. chars=0 for binary PDF (count-based cost).
   chargeTick(1, 0, ASSET_EMBED_COST_USD);
 
   // Dry-run: return zero-vector, no Gemini call
-  if (isDryRun()) {
+  if (!client) {
     const label = typeof pathOrBuffer === "string" ? pathOrBuffer : "<buffer>";
     console.error(`[embedder/assets] EMBED_DRY_RUN=true — skipping embedPdf for ${label}`);
     return dryRunVector();
@@ -182,7 +187,7 @@ export async function embedPdf(pathOrBuffer: string | Buffer): Promise<number[]>
     : pathOrBuffer;
   const base64 = data.toString("base64");
 
-  const response = await getClient().models.embedContent({
+  const response = await client.models.embedContent({
     model: config.embeddingModel,
     contents: [
       {

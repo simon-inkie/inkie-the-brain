@@ -2,6 +2,7 @@ import { homedir } from "os";
 import { join } from "path";
 import { existsSync, readdirSync, statSync } from "fs";
 import { harnessMessageMarkerPatterns } from "./indexer/message-noise.js";
+import { DEFAULT_GEMINI_MODEL } from "./embedder/provider-config.js";
 
 const home = homedir();
 
@@ -210,7 +211,7 @@ export const config = {
   // Gemini model used by the default provider and by asset embedding. Other
   // providers and a Gemini model override are chosen with EMBED_PROVIDER and
   // EMBED_MODEL; see core/embedder/provider.ts.
-  embeddingModel: "gemini-embedding-2-preview",
+  embeddingModel: DEFAULT_GEMINI_MODEL,
   // Vector size for every collection. Must match the model in use. Changing it
   // needs a fresh collection, because Qdrant fixes the size at creation.
   embeddingDimensions: positiveIntFromEnv("EMBED_DIMENSIONS", 768),

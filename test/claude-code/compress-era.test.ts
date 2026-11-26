@@ -222,6 +222,17 @@ function eraContent(): string {
 // ---------------------------------------------------------------------------
 
 describe("compress-era.sh — byte-cap re-distill loop", () => {
+  it.each(["0", "-1", "1+1", "9999999999"])(
+    "refuses invalid batch size %s before a model call or publication",
+    async size => {
+      const run = await runCompressEra({ ERA_COMPRESS_BATCH_SIZE: size });
+      expect(run.exitCode, run.stderr).toBe(1);
+      expect(run.stderr).toContain("ERA_COMPRESS_BATCH_SIZE must be a positive decimal integer");
+      expect(readCounter()).toBe(0);
+      expect(existsSync(join(memoryDir, ".era-current"))).toBe(false);
+    },
+  );
+
   it("no-op when fusion result is already under cap: exits 0, writes result, calls claude once", async () => {
     const { exitCode, stderr } = await runCompressEra({
       FAKE_CLAUDE_MODE: "short",

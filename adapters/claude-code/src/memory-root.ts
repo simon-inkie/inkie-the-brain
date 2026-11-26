@@ -2,11 +2,14 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { resolve, join, basename } from "path";
 import { homedir } from "os";
 import { log } from "../../../core/log.js";
+import { loadWorkspace } from "../../../core/workspace.js";
+import { resolveWorkspaceMemoryDir } from "../../../core/workspace-memory.js";
 
 /**
  * Resolve the memory directory for a given Claude Code project.
  *
- * Resolution order (first match wins):
+ * With WORKSPACE_ROOT, the workspace resolver selects and confines the memory.
+ * Otherwise, the legacy resolution order applies (first match wins):
  *   0. `AGENT_NAME` env var                             — explicit persona override
  *   1. `<projectDir>/memory/`                           — project-local (directory-as-agent)
  *   2. `<projectDir>/.the-brain/memory_root`            — override file pointing elsewhere
@@ -33,6 +36,8 @@ const AGENT_NAME_RE = /^[a-z0-9][a-z0-9-]*$/i;
 
 export function resolveMemoryDir(projectDir: string): string {
   const project = resolve(projectDir);
+  const workspace = loadWorkspace();
+  if (workspace) return resolveWorkspaceMemoryDir(workspace, project);
   const result = resolveMemoryDirInner(project);
   log("debug", "memory-root", "resolved", {
     cwd: project,

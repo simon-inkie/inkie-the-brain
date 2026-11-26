@@ -34,12 +34,14 @@ for (const envPath of [
   resolve(homedir(), ".the-brain", ".env"),
   resolve(homedir(), "io-data", ".env"),
 ]) {
+  if (process.env.WORKSPACE_ROOT?.trim()) break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {
       const match = line.match(/^([^#]\w*)=(.+)$/);
-      if (match && !process.env[match[1]]) {
+      // observationDryRun parses the flag directly, including inline comments.
+      if (match && match[1] !== "WORKSPACE_ROOT" && match[1] !== "EMBED_DRY_RUN" && !process.env[match[1]]) {
         process.env[match[1]] = match[2].trim();
       }
     }
@@ -48,7 +50,7 @@ for (const envPath of [
   }
 }
 
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,7 +92,7 @@ export async function run(rawInput: string): Promise<AgyStopResult> {
 
   let result: AgyStopResult;
   try {
-    result = observe(input, memoryDir, traceId);
+    result = await observe(input, memoryDir, traceId);
   } catch (err) {
     result = {
       fired: false,
@@ -124,11 +126,11 @@ export async function run(rawInput: string): Promise<AgyStopResult> {
   return result;
 }
 
-function observe(
+async function observe(
   input: AgyStopInput,
   memoryDir: string,
   traceId: string,
-): AgyStopResult {
+): Promise<AgyStopResult> {
   if (!input.transcriptPath) {
     return { fired: false, reason: "no transcriptPath in hook payload" };
   }
@@ -209,16 +211,6 @@ function observe(
       ? `[Note: ${skipped} older messages skipped — observing most recent ${capped.length}]\n\n`
       : "";
 
-  const tmpFile = `/tmp/tb-agy-obs-${Date.now()}-${process.pid}.txt`;
-  try {
-    writeFileSync(tmpFile, header + transcript);
-  } catch (err) {
-    return {
-      fired: false,
-      reason: `failed to write temp file: ${(err as Error).message}`,
-    };
-  }
-
   const observeSh = join(resolveToolsDir(), "observe.sh");
   if (!existsSync(observeSh)) {
     return { fired: false, reason: `observe.sh not found at ${observeSh}` };
@@ -226,7 +218,7 @@ function observe(
 
   try {
     mkdirSync(memoryDir, { recursive: true });
-    const child = spawn("bash", [observeSh, "--file", tmpFile], {
+    const child = spawn("bash", [observeSh], {
       cwd: dirname(memoryDir),
       env: {
         ...process.env,
@@ -236,7 +228,17 @@ function observe(
         BRAIN_COMPONENT: "observe.sh",
       },
       detached: true,
-      stdio: "ignore",
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.once("error", reject);
+      child.stdin.once("error", reject);
+      child.once("spawn", () => {
+        child.stdin.end(header + transcript, (error?: Error | null) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
     });
     child.unref();
   } catch (err) {

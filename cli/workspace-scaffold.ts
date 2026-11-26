@@ -1,5 +1,5 @@
 import { closeSync, fsyncSync, lstatSync, mkdirSync, type Stats } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   atomicDerivedSync, canonicalLoose, createDerivedSync, fail, inside, missing, openHeldSync,
@@ -14,6 +14,8 @@ import {
   entryIdentity, planSha256, planVersion, requireCurrentPlan, workspacePlanDigest, workspacePlanIdentity,
   type ReloadWorkspacePlan,
 } from '../core/indexer/workspace-operation-plan.js';
+
+import { parseWorkspaceMemoryPointer, resolveWorkspaceMemoryPointer } from '../core/workspace-memory.js';
 
 const templateDir = fileURLToPath(new URL('../templates', import.meta.url));
 const byteLimit = 2 * 1024 * 1024;
@@ -144,19 +146,24 @@ function inspect(ws: Workspace, name: string, options?: { linkDir?: string; reli
     const path = join(parent, 'memory_root');
     const { info } = observe(path, false);
     let before: Buffer | undefined;
-    let current: string | undefined;
+    let alreadyLinked = false;
+    const next = Buffer.from(relative(ws.root, memoryDir) + '\n');
     if (info) {
       const observed = readHeldFileSync(path, authorise, 4096);
       if (!sameIdentity(info, observed.info)) fail('WORKSPACE_IDENTITY_CHANGED', 'pointer changed while observed');
       before = observed.bytes;
-      const value = new TextDecoder('utf-8', { fatal: true }).decode(before).trim();
-      if (!value || /[\r\n\0]/.test(value) || value.startsWith('~'))
-        fail('WORKSPACE_MEMORY_POINTER_INVALID', 'present pointer must name one authorised memory directory');
-      current = resolveWorkspaceWrite(ws, value, { within: ws.paths.silos });
+      const value = parseWorkspaceMemoryPointer(before);
+      // Explicit relink may replace a legacy absolute pointer left behind
+      // by relocation. It must never resolve or open the old external path.
+      const staleAbsolute = options.relink && isAbsolute(value) && !inside(ws.root, resolve(value));
+      if (!staleAbsolute) {
+        const current = resolveWorkspaceMemoryPointer(ws, value);
+        alreadyLinked = current === memoryDir;
+        if (!alreadyLinked && !options.relink)
+          fail('WORKSPACE_INIT_LINK_CONFLICT', 'pointer already selects a different silo; use --relink');
+      }
     }
-    if (current && current !== memoryDir && !options.relink)
-      fail('WORKSPACE_INIT_LINK_CONFLICT', 'pointer already selects a different silo; use --relink');
-    if (current !== memoryDir) link = { dir, path, before, next: Buffer.from(memoryDir + '\n') };
+    if ((!alreadyLinked || options.relink) && !before?.equals(next)) link = { dir, path, before, next };
   }
   return { authorise, entries, files, link };
 }

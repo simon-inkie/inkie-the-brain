@@ -34,10 +34,6 @@ import { atomicStateFsMock } from "./atomic-state-fs-mock.js";
 // ---------------------------------------------------------------------------
 
 const STATE_FILE = "/fake/state/message-index-state.json";
-// Deliberately nonexistent: the real gate reads this ledger with readFileSync
-// (fs, not fs/promises, so no mock covers it). A missing file loads an empty
-// ledger, which keeps the daily-spend circuit breaker out of these tests.
-const LEDGER_PATH = "/fake/state/no-such-embed-spend-ledger.json";
 
 const PROJECT_DIR = "-home-test-user-agents-alpha";
 const AGENT = "alpha";
@@ -277,7 +273,9 @@ function pairsIn(texts: string[]): number[] {
 describe("cc-session indexing under a bounded tick budget", () => {
   beforeEach(() => {
     vi.resetModules();
-    process.env.EMBED_SPEND_LEDGER_PATH = LEDGER_PATH;
+    const ledgerDir = mkdtempSync(join(tmpdir(), "brain-legacy-spend-fixture-"));
+    fixtureDirs.push(ledgerDir);
+    process.env.EMBED_SPEND_LEDGER_PATH = join(ledgerDir, "spend.json");
     delete process.env.EMBED_DRY_RUN;
     delete process.env.GEMINI_API_KEY;
   });
@@ -534,7 +532,9 @@ describe("cc-session indexing under a bounded tick budget", () => {
 describe("remainingTickBudget", () => {
   beforeEach(() => {
     vi.resetModules();
-    process.env.EMBED_SPEND_LEDGER_PATH = LEDGER_PATH;
+    const ledgerDir = mkdtempSync(join(tmpdir(), "brain-legacy-spend-fixture-"));
+    fixtureDirs.push(ledgerDir);
+    process.env.EMBED_SPEND_LEDGER_PATH = join(ledgerDir, "spend.json");
     process.env.EMBED_DRY_RUN = "true";
     process.env.MAX_EMBEDS_PER_TICK = "5";
     vi.doMock("../../core/config.js", () => ({ config: CONFIG_STUB }));
@@ -542,6 +542,7 @@ describe("remainingTickBudget", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+    cleanupFixtures();
     delete process.env.MAX_EMBEDS_PER_TICK;
     delete process.env.EMBED_SPEND_LEDGER_PATH;
     delete process.env.EMBED_DRY_RUN;

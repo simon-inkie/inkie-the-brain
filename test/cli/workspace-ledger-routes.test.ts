@@ -381,6 +381,36 @@ describe.skipIf(!supported)('workspace ledger operator and reindex CLI', () => {
     expect(s.snapshot()).toEqual(before);
   });
 
+  it.each([
+    { GEMINI_API_KEY: '' },
+    { GEMINI_API_KEY: 'fixture-key\n' },
+    { GEMINI_API_KEY: 'fixture-☃' },
+    { EMBED_PROVIDER: 'openai', EMBED_MODEL: 'fixture', EMBED_API_KEY: 'fixture\r\nkey' },
+    { EMBED_PROVIDER: 'not-a-provider' },
+    { EMBED_PROVIDER: 'openai', EMBED_MODEL: '' },
+    { EMBED_PROVIDER: 'openai', EMBED_MODEL: 'fixture', EMBED_BASE_URL: 'invalid' },
+  ])('refuses invalid local provider configuration before reserving and releases the writer (%j)', env => {
+    const s = setup();
+    allocated(s);
+    const child = s.child();
+    refusal(child.run(paid, { mode: 'apply', env }), 'WORKSPACE_PROVIDER_INVALID');
+    quiet(child);
+    expectAlloc(s);
+    expect(output(s.child().run(paid, { mode: 'apply' })).status).toBe('complete');
+  });
+
+  it.each([
+    { EMBED_MODEL: '' },
+    { EMBED_PROVIDER: 'openai', EMBED_MODEL: 'fixture', EMBED_BASE_URL: '' },
+  ])('accepts an explicitly blank provider default before reserving (%j)', env => {
+    const s = setup();
+    allocated(s);
+    const child = s.child();
+    expect(output(child.run(paid, { mode: 'apply', env })).status).toBe('complete');
+    expect(child.journal('provider').map(({ operation }) => operation)).toEqual(providerOrder);
+    expectSpend(s, 1, 1);
+  });
+
   it('retains the writer and incurred reservation across unknown provider settlement and a busy retry', () => {
     const s = setup();
     s.seed();

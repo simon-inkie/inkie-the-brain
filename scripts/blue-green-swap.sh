@@ -35,6 +35,10 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$NEW" ]; then echo "ERROR: --new <collection> required" >&2; exit 2; fi
+if [ "$NEW" = "$ALIAS" ]; then
+  echo "ERROR: --new and --alias must name different collections" >&2
+  exit 2
+fi
 if [ -z "${QDRANT_API_KEY:-}" ]; then echo "ERROR: QDRANT_API_KEY not set" >&2; exit 2; fi
 
 hdr=(-H "api-key: $QDRANT_API_KEY" -H "Content-Type: application/json")

@@ -687,16 +687,11 @@ async function indexCCSession(
     }
   }
 
-  // Batch embed
-  const allVectors: number[][] = [];
-  for (let i = 0; i < allChunks.length; i += batchSize) {
-    const batch = allChunks.slice(i, i + batchSize).map((c) => c.text);
-    const vectors = await embedTexts(batch, "RETRIEVAL_DOCUMENT");
-    allVectors.push(...vectors);
-    if (i + batchSize < allChunks.length) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
+  // Reserve hosted attempts for the whole selected prefix and retain provider pacing.
+  const allVectors = await embedTexts(allChunks.map((c) => c.text), "RETRIEVAL_DOCUMENT", {
+    groupSize: batchSize,
+    pauseBetweenGroupsMs: 100,
+  });
 
   // Build points
   const points = allChunks.map((c, i) => ({
@@ -806,16 +801,10 @@ export async function indexSessionFile(
     return { indexed: 0, skipped: 0 };
   }
 
-  // Batch embed
+  // Reserve hosted attempts for the whole session before dispatch.
   const texts = messages.map((m) => m.content);
   const batchSize = 100;
-  const allVectors: number[][] = [];
-
-  for (let i = 0; i < texts.length; i += batchSize) {
-    const batch = texts.slice(i, i + batchSize);
-    const vectors = await embedTexts(batch, "RETRIEVAL_DOCUMENT");
-    allVectors.push(...vectors);
-  }
+  const allVectors = await embedTexts(texts, "RETRIEVAL_DOCUMENT", { groupSize: batchSize });
 
   // Build points and upsert
   const collection = config.collections.messages;

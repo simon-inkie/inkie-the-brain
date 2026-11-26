@@ -30,12 +30,14 @@ for (const envPath of [
   resolve(homedir(), ".the-brain", ".env"),
   resolve(homedir(), "io-data", ".env"),
 ]) {
+  if (process.env.WORKSPACE_ROOT?.trim()) break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {
       const match = line.match(/^([^#]\w*)=(.+)$/);
-      if (match && !process.env[match[1]]) {
+      // observationDryRun parses the flag directly, including inline comments.
+      if (match && match[1] !== "WORKSPACE_ROOT" && match[1] !== "EMBED_DRY_RUN" && !process.env[match[1]]) {
         process.env[match[1]] = match[2].trim();
       }
     }

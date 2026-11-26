@@ -333,7 +333,7 @@ export function recordingWorkspace(options: { withAssets?: boolean; withSessions
   const configPath = f.putPath(join(f.root, 'runtime.json'), JSON.stringify(config));
   for (const source of config.index.sources) mkdirSync(join(f.root, source.path ?? 'projects/sessions'), { recursive: true });
   Object.assign(f.env, { QDRANT_URL: endpoint, BRAIN_RUNTIME_CONFIG: 'runtime.json', EMBED_DIMENSIONS: '2',
-    EMBED_PROVIDER: 'openai', GEMINI_EMBED_USD_PER_1K_TOKENS: '125' });
+    EMBED_PROVIDER: 'openai', EMBED_MODEL: 'fixture-embedding-model', GEMINI_EMBED_USD_PER_1K_TOKENS: '125' });
   const ws = f.ws();
   const target = bindWorkspaceStoreTarget(loadWorkspaceIndexRegistry(ws, configPath), endpoint);
   const ledger = join(ws.indexDir, 'embed-spend-ledger.json');

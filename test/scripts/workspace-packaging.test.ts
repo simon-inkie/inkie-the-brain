@@ -288,7 +288,22 @@ registerHooks({ resolve(specifier, context, next) {
     return fail('FORBIDDEN_SOURCE', result.url);
   return result;
 }});`);
-    f.putPath(join(f.base, 'provider.mjs'), 'export class GoogleGenAI { constructor() { throw Error("Unexpected Gemini construction"); } }');
+    f.putPath(join(f.base, 'provider.mjs'), `
+import { appendFileSync } from 'node:fs';
+const journal = (...entry) => appendFileSync(process.env.PACKAGE_JOURNAL, JSON.stringify(entry) + '\\n');
+export class GoogleGenAI {
+  constructor() {
+    if (process.env.FIXTURE_LEGACY_SPEND !== '1') throw Error('Unexpected Gemini construction');
+    this.models = {
+      generateContent: async () => ({ text: 'Synthetic fixture image.' }),
+      embedContent: async () => {
+        journal('gemini-embed');
+        return { embeddings: [{ values: Array(768).fill(0.01) }] };
+      },
+    };
+  }
+}
+`);
     f.putPath(join(f.base, 'host.mjs'), 'export const definePluginEntry = entry => entry;');
     f.putPath(join(f.base, 'watch.mjs'), `
 import { appendFileSync } from 'node:fs';
@@ -304,6 +319,7 @@ const missingMessages = process.env.FIXTURE_MESSAGE_COLLECTION_ABSENT === '1';
 const collections = missingMessages ? [] : ['brain-vault', 'io-observations', 'io-reflections', messages, 'io-assets'];
 export class QdrantClient {
   async getCollections() { journal('inventory'); return { collections: collections.map(name => ({name})) }; }
+  async getAliases() { return { aliases: [] }; }
   async createCollection(name) {
     journal('create', name);
     if (missingMessages && name !== messages) throw new Error('unrelated collection creation denied');
@@ -319,6 +335,7 @@ export class QdrantClient {
     if (missingMessages && !collections.includes(name)) throw new Error('collection missing');
     journal('upsert', name, batch.points.length);
   }
+  async delete(name) { journal('delete', name); }
   async getCollection(name) { journal('count', name); return {points_count: 5}; }
   async search(name) {
     journal('search', name);
@@ -1109,6 +1126,71 @@ handler({ type: 'message', action: 'preprocessed', context: {
     expect(readFileSync(journal, 'utf8')).toContain('["upsert","io-messages-alt",1]');
   });
 
+  it('gives each message a tick budget and durably bounds hosted attempts across hook processes', () => {
+    const hooks = extract('hooks', true);
+    const script = f.putPath(join(f.base, 'message-budget.mjs'), `
+import handler from ${JSON.stringify(join(hooks, 'hooks/io-message-indexer/handler.js'))};
+for (const messageId of ['first', 'second', 'third']) {
+  handler({ type: 'message', action: 'preprocessed', context: {
+    body: 'A synthetic message long enough to enter the packaged indexing route.',
+    messageId,
+  }});
+}
+`);
+    const ledger = join(f.base, 'openclaw-budget.json');
+    const env = {
+      ...legacy, FIXTURE_MESSAGE_EMBEDDING: '1', EMBED_BASE_URL: 'https://fixture.invalid/v1',
+      EMBED_DRY_RUN: 'false', MAX_EMBEDS_PER_TICK: '1', EMBED_SPEND_LEDGER_PATH: ledger,
+      OPENCLAW_MAX_EMBEDS_PER_DAY: undefined,
+    };
+    const calls = () => readFileSync(journal, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+    ok(child(process.execPath, [script], { env }));
+    expect(calls().filter(([operation]) => operation === 'embed')).toEqual([['embed', 'POST']]);
+    expect(calls().filter(([operation]) => operation === 'upsert')).toEqual([['upsert', 'io-messages-alt', 1]]);
+    const reserved = readFileSync(ledger, 'utf8');
+    const [day] = Object.values(JSON.parse(reserved)) as { calls: number; costUsd: number; openClawHostedCalls: number }[];
+    expect(day).toMatchObject({ calls: 1, openClawHostedCalls: 1 });
+    expect(day.costUsd).toBeGreaterThan(0);
+    ok(child(process.execPath, [script], { env }));
+    expect(calls().filter(([operation]) => operation === 'embed')).toHaveLength(1);
+    expect(calls().filter(([operation]) => operation === 'upsert')).toHaveLength(1);
+    expect(readFileSync(ledger, 'utf8')).toBe(reserved);
+
+    writeFileSync(journal, '');
+    ok(child(process.execPath, [script], { env: { ...env,
+      OPENCLAW_MAX_EMBEDS_PER_DAY: '3', EMBED_SPEND_LEDGER_PATH: join(f.base, 'openclaw-budget-three.json'),
+    } }));
+    expect(calls().filter(([operation]) => operation === 'upsert')).toEqual([
+      ['upsert', 'io-messages-alt', 1], ['upsert', 'io-messages-alt', 1], ['upsert', 'io-messages-alt', 1],
+    ]);
+  });
+
+  it('carries legacy file and asset spend across fresh CLI processes', () => {
+    const app = extract(undefined, true);
+    const note = f.putPath(join(f.base, 'note.md'), '# Budget fixture\n' + 'Synthetic text. '.repeat(20));
+    const image = f.putPath(join(f.base, 'image.png'), 'synthetic image bytes');
+    const ledger = join(f.base, 'legacy-spend.json');
+    const billingEnv = { ...legacy, EMBED_PROVIDER: 'gemini', EMBED_DRY_RUN: 'false',
+      GEMINI_API_KEY: 'fixture-embedding-key', FIXTURE_LEGACY_SPEND: '1',
+      EMBED_SPEND_LEDGER_PATH: ledger };
+    const run = (command: string, path: string) => child(process.execPath,
+      [join(app, 'cli/index.js'), command, '--file', path], { env: billingEnv });
+    const spend = () => Object.values(JSON.parse(readFileSync(ledger, 'utf8')) as Record<string, {
+      calls: number; costUsd: number;
+    }>)[0];
+
+    ok(run('index', note));
+    const file = spend();
+    expect(file.calls).toBe(1);
+    expect(file.costUsd).toBeGreaterThan(0);
+    ok(run('index-assets', image));
+    const withAsset = spend();
+    expect(withAsset.calls).toBe(2);
+    expect(withAsset.costUsd).toBeGreaterThan(file.costUsd);
+    const calls = readFileSync(journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(calls.filter(([operation]) => operation === 'gemini-embed')).toHaveLength(2);
+  });
+
   it('revalidates the installed message hook before its lazy store import', () => {
     const hooks = extract('hooks', true);
     const entry = join(hooks, 'hooks/io-message-indexer/handler.js');
@@ -1616,6 +1698,43 @@ exec "/usr/bin/$cmd" "$@"
       expect(statSync(product).mode & 0o777).toBe(0o600);
     },
   );
+
+  it('installed Claude hooks use the scaffolded memory link after workspace relocation', async () => {
+    const app = extract(undefined, true);
+    const claude = extract('claude-code');
+    const project = join(f.root, 'projects', 'org', 'nested repo');
+    mkdirSync(project, { recursive: true });
+    ok(child(process.execPath, [join(app, 'cli/index.js'), 'agent', 'init', 'finch', '--link', project]));
+    const pointer = join(project, '.the-brain', 'memory_root');
+    expect(readFileSync(pointer, 'utf8')).toBe('silos/finch/memory\n');
+
+    const relocated = join(f.base, 'relocated workspace');
+    renameSync(f.root, relocated);
+    const cwd = join(relocated, 'projects', 'org', 'nested repo');
+    const memory = join(relocated, 'silos', 'finch', 'memory');
+    const decoy = join(f.base, 'silos', 'finch', 'memory');
+    mkdirSync(decoy, { recursive: true });
+    const transcript = f.putPath(join(f.base, 'linked-transcript.jsonl'), JSON.stringify({
+      type: 'user', message: { role: 'user', content: 'A synthetic linked workspace memory turn.' },
+      timestamp: '2026-05-01T10:00:00Z',
+    }) + '\n');
+    const model = f.putPath(join(f.base, 'tool-bin', 'fixture-model'),
+      '#!/bin/bash\ncat >/dev/null\necho "<observations>Synthetic workspace observation</observations>"\n');
+    chmodSync(model, 0o755);
+    for (const [i, name] of ['on-stop', 'on-pre-compact'].entries()) {
+      const result = shell(join(claude, 'bin', name + '.sh'), [], {
+        input: JSON.stringify({ session_id: name, transcript_path: transcript, cwd }),
+        env: { WORKSPACE_ROOT: relocated, EMBED_DRY_RUN: 'false', BRAIN_MODEL_CLI: 'fixture-model' },
+      });
+      expect(JSON.parse(ok(result))).toEqual({ suppressOutput: true });
+      expect(readdirSync(join(memory, 'observer-pointers'))).toHaveLength(i + 1);
+      expect(existsSync(join(decoy, 'observer-pointers'))).toBe(false);
+      const activity = join(f.env.HOME!, '.the-brain', 'logs', 'hook-activity.jsonl');
+      await expect.poll(() => (existsSync(activity) ? readFileSync(activity, 'utf8') : '')
+        .split('\n').filter(line => /"component":"observe.sh","event":"exit".*"status":"ok"/.test(line)).length, { timeout: 6000 })
+        .toBe(i + 1);
+    }
+  }, 20_000);
 
   it('installed PreCompact dry-run leaves the transcript cursor untouched', () => {
     const pack = extract('claude-code');

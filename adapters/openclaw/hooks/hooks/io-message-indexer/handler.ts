@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "crypto";
 // Side-effect import: loads the brain's env file into process.env (see core/env.ts)
 import "../../core/env.js";
 
-import { isDryRun } from "../../core/embedder/gate.js";
+import { isDryRun, withOpenClawEmbeddingTick } from "../../core/embedder/gate.js";
 import { embedText } from "../../core/embedder/text.js";
 import { config } from "../../core/config.js";
 import { extractTextContent } from "../../core/indexer/session-primitives.js";
@@ -66,7 +66,7 @@ async function indexMessage(
     const messageId = (ctx.messageId ?? randomUUID()) as string;
     const sessionId = `${channelId}:${conversationId}`;
 
-    const vector = await embedText(text, "RETRIEVAL_DOCUMENT");
+    const vector = await withOpenClawEmbeddingTick(() => embedText(text, "RETRIEVAL_DOCUMENT"));
 
     const pointId = messagePointId(sessionId, messageId);
     const now = new Date();

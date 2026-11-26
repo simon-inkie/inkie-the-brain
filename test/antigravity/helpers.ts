@@ -68,7 +68,7 @@ export async function setupAgyWorkspace(): Promise<AgyTestEnv> {
   const observeInputLog = join(testDir, "observe-input.log");
   await writeFile(
     join(toolsDir, "observe.sh"),
-    `#!/bin/bash\necho "called $@" >> "${observeCallsLog}"\ncat "$2" >> "${observeInputLog}"\n`,
+    `#!/bin/bash\ncat > "${observeInputLog}"\nprintf 'called %s\\n' "$#" >> "${observeCallsLog}"\n`,
   );
   await chmod(join(toolsDir, "observe.sh"), 0o755);
 
@@ -137,6 +137,7 @@ export function runHook(
   script: "pre-invocation.sh" | "on-stop.sh",
   stdin: string,
   env: AgyTestEnv,
+  overrides: NodeJS.ProcessEnv = {},
 ): string {
   return execFileSync("bash", [join(BIN_DIR, script)], {
     input: stdin,
@@ -145,9 +146,12 @@ export function runHook(
       HOME: env.testDir,
       AGENT_NAME: AGENT,
       BRAIN_TOOLS_DIR: env.toolsDir,
+      BRAIN_ENV_FILE: "",
+      EMBED_DRY_RUN: "",
       // HOME is a fresh temp dir, so npx (tsx fallback in bin/) would print
       // update-notifier noise into the captured stderr without this.
       npm_config_update_notifier: "false",
+      ...overrides,
     },
     timeout: 60000,
   }).toString();

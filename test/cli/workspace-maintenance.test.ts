@@ -6,6 +6,8 @@ import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { endpoint, initialCollection, maintenanceFixture, otherCollection, transcript } from '../workspace/workspace-maintenance-fixture.js';
 import { supported } from '../workspace/workspace-routes-fixture.js';
+import { loadWorkspace } from '../../core/workspace.js';
+import { resolveWorkspaceMemoryDir } from '../../core/workspace-memory.js';
 
 const repair = ['agent', 'repair', 'finch'];
 const digestFlag = (digest: string) => ['--apply', '--plan-digest', digest];
@@ -84,7 +86,32 @@ describe.skipIf(!supported)('workspace maintenance public CLI', () => {
     expect(f.snapshot()).toEqual(before);
     const explicit = f.run(['agent', 'init', 'tern', '--link', dir, '--relink']);
     expect(output(explicit).linked).toBe('projects/codex');
-    expect(readFileSync(pointer, 'utf8')).toBe(join(f.root, 'silos/tern/memory') + '\n');
+    expect(readFileSync(pointer, 'utf8')).toBe('silos/tern/memory\n');
+  });
+
+  it('keeps a new pointer valid after relocation and explicitly repairs a legacy absolute pointer', () => {
+    const dir = join(f.root, 'projects/codex');
+    const pointer = join(dir, '.the-brain/memory_root');
+    const args = ['agent', 'init', 'finch', '--link', dir];
+    output(f.run(args));
+    const moved = f.root + '-relocated';
+    renameSync(f.root, moved);
+    try {
+      const relocated = loadWorkspace({ ...f.env, WORKSPACE_ROOT: moved });
+      if (!relocated) throw new Error('relocated workspace did not load');
+      expect(resolveWorkspaceMemoryDir(relocated, join(moved, 'projects/codex'), {}))
+        .toBe(join(moved, 'silos/finch/memory'));
+    } finally { renameSync(moved, f.root); }
+
+    const legacy = join(moved, 'silos/finch/memory') + '\n';
+    writeFileSync(pointer, legacy);
+    const implicit = f.run(args);
+    refused(implicit, 'WRITE_OUTSIDE_WORKSPACE', 2);
+    noOperation(implicit);
+    expect(readFileSync(pointer, 'utf8')).toBe(legacy);
+    expect(output(f.run([...args, '--relink'])).linked).toBe('projects/codex');
+    expect(readFileSync(pointer, 'utf8')).toBe('silos/finch/memory\n');
+    expect(existsSync(moved)).toBe(false);
   });
 
   it('template-preflight refuses an incomplete template pack before any write and retries with the packaged template', () => {

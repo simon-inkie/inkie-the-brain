@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -48,7 +48,7 @@ describe("agy Stop hook", () => {
     ).toBe(true);
     const calls = (await readFile(env.observeCallsLog, "utf-8")).trim().split("\n");
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toContain("--file");
+    expect(calls).toEqual(["called 0"]);
 
     const observed = await readFile(env.observeInputLog, "utf-8");
     // User request extracted from the <USER_REQUEST> wrapper
@@ -61,6 +61,17 @@ describe("agy Stop hook", () => {
     expect(observed).not.toContain("TOOL-NOISE-MARKER");
     expect(observed).not.toContain("ADDITIONAL_METADATA");
     expect(observed).not.toContain("USER_SETTINGS_CHANGE");
+  });
+
+  it("honours a commented false in the hook env file and an inherited true", async () => {
+    const envFile = join(env.testDir, "hook.env");
+    await writeFile(envFile, "EMBED_DRY_RUN=false # normal operation\n");
+    const event = await eventFromFixture("stop-event.json", env);
+    runHook("on-stop.sh", event, env, { BRAIN_ENV_FILE: envFile, EMBED_DRY_RUN: "true" });
+    expect(await readOrNull(join(env.memoryDir, "observer-pointers", "agy-fixture-conv-1.json"))).toBeNull();
+    runHook("on-stop.sh", event, env, { BRAIN_ENV_FILE: envFile });
+    expect(await waitFor(async () => (await readOrNull(env.observeCallsLog)) !== null)).toBe(true);
+    expect(await readFile(env.observeCallsLog, "utf8")).toBe("called 0\n");
   });
 
   it("persists a per-conversation cursor and does not re-observe on the next stop", async () => {

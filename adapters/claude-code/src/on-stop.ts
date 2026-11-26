@@ -30,12 +30,13 @@ for (const envPath of [
   resolve(homedir(), "io-data", ".env"),
 ]) {
   if (process.env.BRAIN_ONE_SHOT_SESSION === "1") break;
+  if (process.env.WORKSPACE_ROOT?.trim()) break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {
       const match = line.match(/^([^#]\w*)=(.+)$/);
-      if (match && !process.env[match[1]]) {
+      if (match && match[1] !== "WORKSPACE_ROOT" && !process.env[match[1]]) {
         process.env[match[1]] = match[1] === "EMBED_DRY_RUN"
           ? stripDryRunComment(match[2]).trim()
           : match[2].trim();

@@ -1,4 +1,5 @@
 import { isEmbedDryRun } from "../dry-run.mjs";
+import { DEFAULT_GEMINI_MODEL, preflightTextEmbedding, providerName } from './provider-config.js';
 export { getMimeType } from '../workspace-file-events.js';
 import type { WorkspaceMediaUnit } from '../indexer/workspace-ingest.js';
 
@@ -14,11 +15,16 @@ export function workspaceGeminiMedia(
   env: NodeJS.ProcessEnv, dimensions: number,
 ): WorkspaceMediaCapability | undefined {
   if (isEmbedDryRun(env.EMBED_DRY_RUN)) return undefined;
-  const provider = (env.EMBED_PROVIDER || 'gemini').trim().toLowerCase();
-  const model = env.EMBED_MODEL || 'gemini-embedding-2-preview';
-  const apiKey = env.GEMINI_API_KEY;
-  if (provider !== 'gemini' || !['gemini-embedding-2-preview', 'gemini-embedding-2'].includes(model) || !apiKey)
+  if (providerName(env) !== 'gemini') return undefined;
+  let settings;
+  try {
+    settings = preflightTextEmbedding(env, 'RETRIEVAL_DOCUMENT');
+  } catch {
     return undefined;
+  }
+  if (settings.name !== 'gemini' ||
+      ![DEFAULT_GEMINI_MODEL, 'gemini-embedding-2'].includes(settings.model)) return undefined;
+  const { apiKey, model } = settings;
   const supported = new Set([
     'image/png', 'image/jpeg', 'application/pdf', 'audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/ogg',
   ]);

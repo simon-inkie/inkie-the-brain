@@ -250,7 +250,8 @@ export function maintenanceFixture() {
   };
   const config = f.putPath(join(f.root, 'runtime.json'), JSON.stringify(registry));
   Object.assign(f.env, { BRAIN_RUNTIME_CONFIG: config, EXTERNAL_SESSIONS: external, EMBED_DIMENSIONS: '2',
-    EMBED_DAILY_HARD_CAP_USD: '10', QDRANT_URL: endpoint, FIXTURE_EXTERNAL: external, FIXTURE_INDEX: workspace.indexDir });
+    EMBED_DAILY_HARD_CAP_USD: '10', QDRANT_URL: endpoint, GEMINI_API_KEY: 'fixture-embedding-key',
+    FIXTURE_EXTERNAL: external, FIXTURE_INDEX: workspace.indexDir });
   const ledgerPath = join(workspace.indexDir, 'embed-spend-ledger.json');
   function provisionFixtureLedger() {
     const target = bindWorkspaceStoreTarget(loadWorkspaceIndexRegistry(f.ws(), config), f.env.QDRANT_URL!);
