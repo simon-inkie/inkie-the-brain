@@ -1,6 +1,6 @@
-# replay-transcript leaves transcript chunks readable in /tmp
+# #51: replay-transcript leaves transcript chunks readable in /tmp
 
-- Issue: none yet; filed on the public tracker before release, then this folder is renamed <n>-replay-chunks-stdin
+- Issue: #51
 - Started: 2026-11-28
 
 ## TL;DR
