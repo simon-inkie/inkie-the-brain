@@ -263,6 +263,19 @@ cp.spawn = (command, args, options) => {
     process.nextTick(() => child.emit('spawn'));
     return child;
   }
+
+  if (process.env.FIXTURE_OBSERVER_DIAGNOSTICS && command === 'bash' && args[0].endsWith('/observe.sh')) {
+    const base = process.env.FIXTURE_OBSERVER_DIAGNOSTICS;
+    const stderr = fs.openSync(base + '.stderr', 'wx', 0o600);
+    try {
+      return realSpawn(command, [
+        '-c', 'bash "$@"; status=$?; printf "%s\\n" "$status" > "$FIXTURE_OBSERVER_DIAGNOSTICS.status"; exit "$status"',
+        'observer-diagnostic', ...args,
+      ], { ...options, stdio: [options.stdio[0], options.stdio[1], stderr] });
+    } finally {
+      fs.closeSync(stderr);
+    }
+  }
   return realSpawn(command, args, options);
 };
 net.Socket.prototype.connect = () => fail('FORBIDDEN_NETWORK', 'connect');
@@ -1802,22 +1815,35 @@ exec "/usr/bin/$cmd" "$@"
       ].join('\n') + '\n');
       const receipt = join(f.base, 'model-input');
       if (setting !== null) f.putPath(join(f.env.HOME!, '.the-brain/.env'), `EMBED_DRY_RUN=${setting}\n`);
+      const diagnostics = join(f.base, 'observer-diagnostics');
       const result = shell(join(pack, 'bin/on-stop.sh'), [], {
         input: JSON.stringify({ session_id: 'fresh-stop', transcript_path: transcript, cwd: f.base }),
         env: { ...legacy, BRAIN_MEMORY_DIR: memory, EMBED_DRY_RUN: setting === null ? 'false' : undefined,
-          BRAIN_MODEL_CLI: 'fixture-model', FIXTURE_MODEL_INPUT: receipt },
+          BRAIN_MODEL_CLI: 'fixture-model', FIXTURE_MODEL_INPUT: receipt, FIXTURE_OBSERVER_DIAGNOSTICS: diagnostics },
       });
       expect(JSON.parse(ok(result))).toEqual({ suppressOutput: true });
       expect(readFileSync(journal, 'utf8')).toContain('memory-tools/observe.sh');
       const generated = join(memory, '.brain-live.md');
-      await expect.poll(() => existsSync(generated) ? readFileSync(generated, 'utf8') : '').toContain('Synthetic first observation');
+      const statusFile = diagnostics + '.status';
+      const stderrFile = diagnostics + '.stderr';
+      try {
+        await expect.poll(() => existsSync(statusFile), { timeout: 15000 }).toBe(true);
+        await expect.poll(() => existsSync(generated) ? readFileSync(generated, 'utf8') : '').toContain('Synthetic first observation');
+      } finally {
+        console.error('Stop observer receipt', JSON.stringify({
+          setting,
+          status: existsSync(statusFile) ? readFileSync(statusFile, 'utf8').trim() : null,
+          stderr: existsSync(stderrFile) ? readFileSync(stderrFile, 'utf8') : null,
+        }));
+      }
+      expect(readFileSync(statusFile, 'utf8').trim()).toBe('0');
       expect(readFileSync(receipt, 'utf8')).toContain('Synthetic first reply.');
       expect(readdirSync(join(memory, 'observations'))).toHaveLength(1);
       expect(existsSync(join(memory, '../MEMORY.md'))).toBe(false);
       const activity = join(f.env.HOME!, ".the-brain/logs/hook-activity.jsonl");
       await expect.poll(() => readFileSync(activity, "utf8"))
         .toMatch(/"component":"observe.sh","event":"exit".*"status":"ok"/);
-    },
+    }, 25000,
   );
 
   it('suppresses installed Claude prompt and Stop hooks re-entered by the observer model', async () => {
