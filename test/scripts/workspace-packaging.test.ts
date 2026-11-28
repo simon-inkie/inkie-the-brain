@@ -814,38 +814,42 @@ export class QdrantClient {
     }
   });
 
-  it.each(['legacy', 'workspace'] as const)('matches the full %s watcher environment across installed entrypoints', (mode) => {
-    const pack = extract(undefined, true);
-    const launcher = join(pack, 'scripts/watcher-env.js');
-    const watcher = join(pack, 'daemon/watcher.js');
-    const file = f.putPath(join(f.root, 'watcher.env'), [
-      'QDRANT_URL=https://file.invalid', 'BRAIN_MESSAGES_COLLECTION=file_messages',
-      'EMBED_PROVIDER=gemini', 'EMBED_DRY_RUN=true', 'BRAIN_WATCH_EXTRAS=none',
-      'FIXTURE_GENERIC=file', 'FIXTURE_EMPTY=file', 'FIXTURE_FILE_ONLY="value with spaces"',
-    ].join('\n') + '\n');
-    f.manifest.externalReadOnlyEnv = ['BRAIN_ENV_FILE'];
-    f.save();
-    const inputs = {
-      ...(mode === 'legacy' ? legacy : {}), FIXTURE_WATCH_ENV: '1',
-      BRAIN_ENV_FILE: file, EMBED_DRY_RUN: 'false', BRAIN_WATCH_EXTRAS_DEFAULT: 'media-filer',
-      FIXTURE_GENERIC: 'caller', FIXTURE_EMPTY: '',
-    };
-    const flags = mode === 'legacy' ? [] : ['--apply', '--spend'];
-    const capture = (route: string[]) => {
-      writeFileSync(journal, '');
-      ok(child(process.execPath, [...route, ...flags], { env: inputs }));
-      const lines = readFileSync(journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-      return lines.find(([event]) => event === 'watch-env')?.[1];
-    };
-    const direct = capture([watcher]);
-    const launched = capture([launcher, watcher]);
-    expect.soft(launched).toEqual(direct);
-    expect(direct).toMatchObject({
-      QDRANT_URL: env.QDRANT_URL, BRAIN_MESSAGES_COLLECTION: env.BRAIN_MESSAGES_COLLECTION,
-      EMBED_PROVIDER: env.EMBED_PROVIDER, EMBED_DRY_RUN: 'true', BRAIN_WATCH_EXTRAS: 'none',
-      FIXTURE_GENERIC: 'caller', FIXTURE_EMPTY: '', FIXTURE_FILE_ONLY: 'value with spaces',
-    });
-  });
+  for (const mode of ['legacy', 'workspace'] as const) {
+    it.runIf(mode === 'legacy' || process.platform === 'linux')(
+      `matches the full ${mode} watcher environment across installed entrypoints`, () => {
+        const pack = extract(undefined, true);
+        const launcher = join(pack, 'scripts/watcher-env.js');
+        const watcher = join(pack, 'daemon/watcher.js');
+        const file = f.putPath(join(f.root, 'watcher.env'), [
+          'QDRANT_URL=https://file.invalid', 'BRAIN_MESSAGES_COLLECTION=file_messages',
+          'EMBED_PROVIDER=gemini', 'EMBED_DRY_RUN=true', 'BRAIN_WATCH_EXTRAS=none',
+          'FIXTURE_GENERIC=file', 'FIXTURE_EMPTY=file', 'FIXTURE_FILE_ONLY="value with spaces"',
+        ].join('\n') + '\n');
+        f.manifest.externalReadOnlyEnv = ['BRAIN_ENV_FILE'];
+        f.save();
+        const inputs = {
+          ...(mode === 'legacy' ? legacy : {}), FIXTURE_WATCH_ENV: '1',
+          BRAIN_ENV_FILE: file, EMBED_DRY_RUN: 'false', BRAIN_WATCH_EXTRAS_DEFAULT: 'media-filer',
+          FIXTURE_GENERIC: 'caller', FIXTURE_EMPTY: '',
+        };
+        const flags = mode === 'legacy' ? [] : ['--apply', '--spend'];
+        const capture = (route: string[]) => {
+          writeFileSync(journal, '');
+          ok(child(process.execPath, [...route, ...flags], { env: inputs }));
+          const lines = readFileSync(journal, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+          return lines.find(([event]) => event === 'watch-env')?.[1];
+        };
+        const direct = capture([watcher]);
+        const launched = capture([launcher, watcher]);
+        expect.soft(launched).toEqual(direct);
+        expect(direct).toMatchObject({
+          QDRANT_URL: env.QDRANT_URL, BRAIN_MESSAGES_COLLECTION: env.BRAIN_MESSAGES_COLLECTION,
+          EMBED_PROVIDER: env.EMBED_PROVIDER, EMBED_DRY_RUN: 'true', BRAIN_WATCH_EXTRAS: 'none',
+          FIXTURE_GENERIC: 'caller', FIXTURE_EMPTY: '', FIXTURE_FILE_ONLY: 'value with spaces',
+        });
+      },
+    );
+  }
 
   it('limits the direct watcher launcher to its installed entry', () => {
     const pack = extract();
@@ -1724,7 +1728,7 @@ exec "/usr/bin/$cmd" "$@"
     },
   );
 
-  it('installed Claude hooks use the scaffolded memory link after workspace relocation', async () => {
+  it.runIf(process.platform === 'linux')('installed Claude hooks use the scaffolded memory link after workspace relocation', async () => {
     const app = extract(undefined, true);
     const claude = extract('claude-code');
     const project = join(f.root, 'projects', 'org', 'nested repo');

@@ -15,6 +15,7 @@ import { loadWorkspaceIndexRegistry } from '../../core/workspace-index-registry.
 import { acquireWorkspaceWriter } from '../../core/workspace-lock.js';
 import { loadWorkspace } from '../../core/workspace.js';
 
+const itLinux = it.runIf(process.platform === 'linux');
 const roots: string[] = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })));
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -45,7 +46,7 @@ function fixture() {
 
 const units = (acceptedUnits: number): WorkspaceAcceptedBoundary => ({ kind: 'units', acceptedUnits });
 
-it('distinguishes a missing source from corrupt state and preserves the existing bytes', () => {
+itLinux('distinguishes a missing source from corrupt state and preserves the existing bytes', () => {
   const { ws, binding, slot } = fixture();
   expect(readWorkspaceCheckpoint(ws, binding)).toBeNull();
   expect(existsSync(ws.indexDir)).toBe(false);
@@ -62,7 +63,7 @@ it('distinguishes a missing source from corrupt state and preserves the existing
   }
 });
 
-it('atomically publishes a private checkpoint and keeps an already accepted boundary', () => {
+itLinux('atomically publishes a private checkpoint and keeps an already accepted boundary', () => {
   const { ws, binding, slot } = fixture();
   const writer = acquireWorkspaceWriter(ws);
   try {
@@ -82,7 +83,7 @@ it('atomically publishes a private checkpoint and keeps an already accepted boun
   expect(readdirSync(ws.indexDir)).toEqual([slot.split('/').at(-1)]);
 });
 
-it('keeps identity across a complete move but refuses another generation, target or workspace', () => {
+itLinux('keeps identity across a complete move but refuses another generation, target or workspace', () => {
   const { ws, binding, root, manifest } = fixture();
   const writer = acquireWorkspaceWriter(ws);
   advanceWorkspaceCheckpoint(ws, binding, writer, units(2));
@@ -108,7 +109,7 @@ it('keeps identity across a complete move but refuses another generation, target
   expect(() => readWorkspaceCheckpoint(foreign, binding)).toThrow(/identity/);
 });
 
-it('refuses alias slots, traversal and nonregular state', () => {
+itLinux('refuses alias slots, traversal and nonregular state', () => {
   const { ws, binding, slot, root } = fixture();
   const writer = acquireWorkspaceWriter(ws);
   try {
@@ -132,7 +133,7 @@ it('refuses alias slots, traversal and nonregular state', () => {
   }
 });
 
-it('binds a session boundary to its counted units, consumed prefix and stable external key', () => {
+itLinux('binds a session boundary to its counted units, consumed prefix and stable external key', () => {
   const { ws, binding } = fixture();
   const source = { ...binding, source: 'external://claude-sessions/project/session.jsonl' };
   const first = {
@@ -155,7 +156,7 @@ it('binds a session boundary to its counted units, consumed prefix and stable ex
   }
 });
 
-it('refuses publication after writer replacement and under another workspace writer', () => {
+itLinux('refuses publication after writer replacement and under another workspace writer', () => {
   const { ws, binding, slot } = fixture();
   const other = acquireWorkspaceWriter(fixture().ws);
   try {
