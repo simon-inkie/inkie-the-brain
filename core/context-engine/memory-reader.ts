@@ -59,6 +59,15 @@ function extractAnchoredBlock(content: string): string {
   return content.slice(markers[0].index + markers[0][0].length, markers[1].index).trim();
 }
 
+/** Format a bounded read of the silo's generated context for a workspace hook. */
+export function workspaceInjectionBlock(content: string, maxChars: number): string {
+  const block = extractAnchoredBlock(content);
+  if (block.length <= maxChars) return block;
+  const marker = "[...truncated from top]\n";
+  if (maxChars <= marker.length) return block.slice(-maxChars);
+  return marker + block.slice(-(maxChars - marker.length));
+}
+
 /**
  * Truncate from the TOP of the block, keeping the newest content.
  * Prepends a marker showing how much was cut.

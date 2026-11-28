@@ -9,7 +9,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 
 const workspaceSelected = Boolean(process.env.WORKSPACE_ROOT?.trim());
@@ -42,8 +42,11 @@ for (const envPath of [
   }
 }
 
-import { readInjectedMemoryBlock } from "../../../core/context-engine/memory-reader.js";
+import { readInjectedMemoryBlock, workspaceInjectionBlock } from "../../../core/context-engine/memory-reader.js";
 import { resolveMemoryDir, memoryFilePath } from "./memory-root.js";
+import { loadWorkspace } from "../../../core/workspace.js";
+import { readWorkspaceMemoryBytes } from "../../../core/workspace-read.js";
+import { missing } from "../../../core/workspace-fs.js";
 import { log, makeTraceId } from "../../../core/log.js";
 
 interface HookInput {
@@ -108,13 +111,32 @@ export async function run(rawInput: string): Promise<string> {
 
   const traceId = makeTraceId(input.session_id);
 
-  const block = await readInjectedMemoryBlock({
-    memoryBlockSource: "file",
-    memoryRoot: workspaceSelected ? undefined : memoryDir,
-    memoryFile: memFile,
-    maxInjectedChars: maxChars,
-    debug: process.env.BRAIN_DEBUG === "1",
-  }, { legacyAnchorsOnly: true });
+  const workspace = loadWorkspace();
+  let block: string;
+  if (workspace) {
+    const maxInputBytes = 2 * 1024 * 1024;
+    try {
+      const generated = readWorkspaceMemoryBytes(workspace, memoryDir, ".brain-live.md", maxInputBytes);
+      block = workspaceInjectionBlock(generated.toString("utf8"), maxChars);
+    } catch (error) {
+      if (!missing(error)) throw error;
+      try {
+        const authored = readWorkspaceMemoryBytes(workspace, dirname(memoryDir), "MEMORY.md", maxInputBytes);
+        block = workspaceInjectionBlock(authored.toString("utf8"), maxChars);
+      } catch (fallbackError) {
+        if (!missing(fallbackError)) throw fallbackError;
+        block = "";
+      }
+    }
+  } else {
+    block = await readInjectedMemoryBlock({
+      memoryBlockSource: "file",
+      memoryRoot: memoryDir,
+      memoryFile: memFile,
+      maxInjectedChars: maxChars,
+      debug: process.env.BRAIN_DEBUG === "1",
+    }, { legacyAnchorsOnly: true });
+  }
 
   if (!block.trim()) {
     log("warn", "user-prompt-submit", "empty-block", {

@@ -73,6 +73,19 @@ describe.runIf(process.platform === 'linux')('workspace CLI and runtime memory l
     return existsSync(path) ? readdirSync(path).sort() : [];
   }
 
+  it('injects the generated workspace observation on an ordinary prompt within the configured cap', () => {
+    const project = join(f.root, 'projects', 'default-prompt');
+    f.putPath(join(project, '.the-brain', 'memory_root'), 'silos/finch/memory\n');
+    f.putPath(join(f.memory, '..', 'MEMORY.md'), '<!-- IO_LIVE_START -->\n<!-- IO_LIVE_END -->\n');
+    f.put('.brain-live.md', '<!-- IO_LIVE_START -->\n' + 'old '.repeat(100) +
+      '\nNew observation for this workspace\n<!-- IO_LIVE_END -->\n');
+    env.BRAIN_MAX_INJECTED_CHARS = '60';
+    const result = invoke('adapters/claude-code/bin/user-prompt-submit.sh', project, 'prompt');
+    const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+    expect(context).toContain('New observation for this workspace');
+    expect(context.split('\n').slice(2, -1).join('\n').length).toBeLessThanOrEqual(60);
+  });
+
   it('uses the scaffolded link in CLI, Claude Stop and PreCompact, and Antigravity Stop after moving the workspace', () => {
     const project = join(f.root, 'projects', 'org', 'nested repo');
     mkdirSync(project, { recursive: true });
