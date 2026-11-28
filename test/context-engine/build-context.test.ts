@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdir, writeFile, readFile, rm, chmod, access, symlink, utimes, copyFile, readdir } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm, chmod, access, symlink, utimes, copyFile, readdir, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -43,7 +43,7 @@ let refDir: string;
 let promptsDir: string;
 
 beforeEach(async () => {
-  testDir = join(tmpdir(), `the-brain-build-ctx-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  testDir = join(await realpath(tmpdir()), `the-brain-build-ctx-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   workspaceDir = testDir;
   memoryDir = join(testDir, "memory");
   toolsDir = join(memoryDir, "tools");

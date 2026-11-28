@@ -354,6 +354,9 @@ export class QdrantClient {
   });
   afterEach(() => f.clean());
 
+  // Resolve the fixture prefix without following a substituted package entry.
+  const canonicalPackagePath = (path: string) => join(realpathSync(prefix), relative(prefix, path));
+
   const excludes = ['plugin', 'hooks', 'node_modules'];
   function extract(name?: string, withDependencies = false) {
     const source = name ? join(dist, name) : dist;
@@ -557,7 +560,7 @@ export class QdrantClient {
       theme: 'fictional',
       hooks: {
         SessionStart: [{ hooks: [{ type: 'command', command: '/fixture/unrelated.sh' }] }],
-        UserPromptSubmit: [{ hooks: [{ type: 'command', command: `'${join(pack, 'claude-code/bin/user-prompt-submit.sh')}'` }] }],
+        UserPromptSubmit: [{ hooks: [{ type: 'command', command: `'${canonicalPackagePath(join(pack, 'claude-code/bin/user-prompt-submit.sh'))}'` }] }],
         PreCompact: [{ matcher: 'auto' }, { matcher: 'manual' }],
       },
     });
@@ -1210,7 +1213,7 @@ handler({ type: 'message', action: 'preprocessed', context: {
 }});`);
     const run = child(process.execPath, [script], { env: { ...legacy, EMBED_DRY_RUN: 'false' } });
     expect(ok(run)).not.toContain('fixture store opened');
-    expect(run.stderr).toContain(`unexpected package path ${chunk}`);
+    expect(run.stderr).toContain(`unexpected package path ${canonicalPackagePath(chunk)}`);
     expect(readFileSync(journal, 'utf8')).toBe('');
   });
 
@@ -1249,7 +1252,7 @@ handler({ type: 'message', action: 'preprocessed', context: { body: ${JSON.strin
       env: { ...legacy, EMBED_DRY_RUN: 'false', WORKSPACE_DIR: workspace, FIXTURE_OBSERVE_RECEIPT: receipt },
     });
     ok(run);
-    expect(run.stderr).toContain(`${tool}.sh error: the-brain: unexpected package path ${target}`);
+    expect(run.stderr).toContain(`${tool}.sh error: the-brain: unexpected package path ${canonicalPackagePath(target)}`);
     expect(readFileSync(journal, 'utf8')).not.toMatch(/fixture shell opened|unexpected-transcript-file/);
     if (tool === 'reflect') expect(readFileSync(receipt, 'utf8')).toContain(content);
     expect(JSON.parse(readFileSync(pointer, 'utf8')).lastObservedOffset).toBe(tool === 'observe' ? 0 : statSync(transcript).size);
@@ -1295,7 +1298,7 @@ handler({ type: 'message', action: 'preprocessed', context: {
         AUTO_REFLECT: route === 'auto-reflect' ? '1' : '0', FIXTURE_TARGET: target, FIXTURE_OUTSIDE: outside },
     });
     expect(result.status, result.stdout + result.stderr).toBe(2);
-    expect(result.stderr).toContain('unexpected package path ' + target);
+    expect(result.stderr).toContain('unexpected package path ' + canonicalPackagePath(target));
     expect(readFileSync(journal, 'utf8')).not.toContain('outside shell helper opened');
   });
 
@@ -1327,7 +1330,7 @@ handler({ type: 'message', action: 'preprocessed', context: {
     expect(run.status, run.stderr).not.toBeNull();
     expect(run.status, run.stderr).not.toBe(0);
     expect(lstatSync(compressor).isSymbolicLink()).toBe(true);
-    expect(run.stderr).toContain('unexpected package path ' + compressor);
+    expect(run.stderr).toContain('unexpected package path ' + canonicalPackagePath(compressor));
     expect(readFileSync(journal, 'utf8')).not.toContain('outside compressor ran');
   });
 
@@ -1636,7 +1639,7 @@ exec "/usr/bin/$cmd" "$@"
     });
     expect(lstatSync(tools).isSymbolicLink()).toBe(true);
     expect(JSON.parse(ok(run)).hookSpecificOutput.additionalContext).toBe('');
-    expect(run.stderr).toContain('unexpected package path ' + tools);
+    expect(run.stderr).toContain('unexpected package path ' + canonicalPackagePath(tools));
     expect(readFileSync(journal, 'utf8')).not.toContain('outside cached context ran');
   });
 
@@ -1925,7 +1928,7 @@ exec "/usr/bin/$cmd" "$@"
       .filter(line => line.startsWith('["spawn",')).map(line => JSON.parse(line));
     expect.soft(compare(pack, 'claude-code')).toEqual([]);
     expect(JSON.parse(ok(result))).toEqual({ suppressOutput: true });
-    expect(spawns).toContainEqual(['spawn', 'bash', [join(pack, 'memory-tools/observe.sh')], ['pipe', 'ignore', 'ignore']]);
+    expect(spawns).toContainEqual(['spawn', 'bash', [canonicalPackagePath(join(pack, 'memory-tools/observe.sh'))], ['pipe', 'ignore', 'ignore']]);
     const generated = join(memory, '.brain-live.md');
     await expect.poll(() => existsSync(generated) ? readFileSync(generated, 'utf8') : '').toContain('Packaged observation');
     expect(readFileSync(join(memory, '../MEMORY.md'), 'utf8')).toBe(authored);
@@ -2022,7 +2025,7 @@ exec "/usr/bin/$cmd" "$@"
     expect(JSON.parse(ok(shell(join(pack, 'bin/on-stop.sh'), [], { input: '{}' })))).toEqual({ suppressOutput: true });
     const compact = shell(join(pack, 'bin/on-pre-compact.sh'), [], { input: '{}', env: { ...legacy, EMBED_DRY_RUN: 'false', AGENT_NAME: 'finch' } });
     expect(JSON.parse(ok(compact))).toEqual({ suppressOutput: true });
-    const args = [join(pack, 'cli/index.js'), 'index-messages', '--agent', 'finch'];
+    const args = [canonicalPackagePath(join(pack, 'cli/index.js')), 'index-messages', '--agent', 'finch'];
     expect(readFileSync(journal, 'utf8')).toContain(JSON.stringify(args));
     const completed = () => readFileSync(journal, 'utf8').split('\n').filter(line => line === '["index-exit",0]').length;
     await expect.poll(completed).toBe(1);
