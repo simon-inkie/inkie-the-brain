@@ -246,7 +246,7 @@ The brain reads `~/.the-brain/.env` at startup, because hooks run in a sandboxed
 | `BRAIN_DEBUG` | unset | `1` makes the Claude Code hook handlers print their decision to stderr. |
 | `BRAIN_OBS_VIA_SESSIONSTART` | unset | `1` moves the observation block from the per-turn hook to the cached `SessionStart` prefix. |
 | `EMBED_DRY_RUN` | `false` | `true` returns zero-vectors, makes no embedding calls (so needs no key) and skips Qdrant mutations. Legacy indexing, cross-linking and the watcher skip their work. Legacy search and stats can read existing collections, and the SDK can make a read-only compatibility request. |
-| `MAX_EMBEDS_PER_TICK` | `5000` | Hard kill switch, shared across text, image, PDF and audio paths. Exceeding it halts the tick loudly instead of bleeding cost quietly. |
+| `MAX_EMBEDS_PER_TICK` | `5000` | Maximum embedding units per tick across text, image, PDF and audio. A hosted text batch that would exceed the limit is rejected before dispatch. A smaller batch can still use the remaining units. |
 | `OPENCLAW_MAX_EMBEDS_PER_DAY` | `MAX_EMBEDS_PER_TICK` | Maximum application-level hosted embedding attempts across OpenClaw messages and processes for the UTC day. Counts retries and excludes redirects followed by the transport. |
 | `EMBED_DAILY_BUDGET_USD` | `5` | Soft daily threshold in USD. Crossing it warns once per process per day; it does not halt. |
 | `EMBED_DAILY_HARD_CAP_USD` | `20` | Hard daily threshold in USD. Crossing it halts the tick. |

@@ -63,7 +63,7 @@ import {
   MAX_OBSERVATION_MESSAGES,
   type TranscriptMessage,
 } from "../../../core/observer/index.js";
-import { resolveMemoryDir } from "../../claude-code/src/memory-root.js";
+import { observationDirectoryRefusal, resolveHookMemory } from "../../claude-code/src/memory-root.js";
 import { log, makeTraceId } from "../../../core/log.js";
 import { readAgyTranscriptFromOffset } from "./agy-transcript.js";
 import type { AgyStopInput } from "./types.js";
@@ -87,12 +87,13 @@ export async function run(rawInput: string): Promise<AgyStopResult> {
   }
 
   const workspaceDir = input.workspacePaths?.[0] ?? process.cwd();
-  const memoryDir = resolveMemoryDir(workspaceDir);
+  const memory = resolveHookMemory(workspaceDir);
+  const { memoryDir } = memory;
   const traceId = makeTraceId(input.conversationId);
 
   let result: AgyStopResult;
   try {
-    result = await observe(input, memoryDir, traceId);
+    result = await observe(input, memory, traceId);
   } catch (err) {
     result = {
       fired: false,
@@ -128,7 +129,7 @@ export async function run(rawInput: string): Promise<AgyStopResult> {
 
 async function observe(
   input: AgyStopInput,
-  memoryDir: string,
+  memory: ReturnType<typeof resolveHookMemory>,
   traceId: string,
 ): Promise<AgyStopResult> {
   if (!input.transcriptPath) {
@@ -138,6 +139,9 @@ async function observe(
     return { fired: false, reason: "no conversationId in hook payload" };
   }
 
+  const { memoryDir, workspace } = memory;
+  const directoryRefusal = observationDirectoryRefusal(memoryDir, workspace);
+  if (directoryRefusal) return { fired: false, reason: directoryRefusal };
   const pointersDir = join(memoryDir, "observer-pointers");
   const stateFile = join(memoryDir, "observer-state.json");
   const sessionKey = sessionKeyFor(input.conversationId);

@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "fs";
 import { resolve, join, basename } from "path";
 import { homedir } from "os";
 import { log } from "../../../core/log.js";
-import type { Workspace } from "../../../core/workspace.js";
+import { resolveWorkspaceWrite, type Workspace } from "../../../core/workspace.js";
 import { loadFoundationEnv } from "../../../core/workspace-env.js";
 import { resolveWorkspaceMemoryDir } from "../../../core/workspace-memory.js";
 
@@ -61,6 +61,17 @@ export function resolveHookMemory(projectDir: string): { memoryDir: string; work
     });
   }
   return { workspace: null, memoryDir: result.memoryDir };
+}
+
+export function observationDirectoryRefusal(memoryDir: string, workspace: Workspace | null): string | undefined {
+  const observations = join(memoryDir, "observations");
+  if (workspace) {
+    resolveWorkspaceWrite(workspace, observations, { within: memoryDir });
+  }
+  const existing = lstatSync(observations, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory()) {
+    return "observations must be a real directory in the selected silo";
+  }
 }
 
 function resolveMemoryDirInner(project: string): { memoryDir: string; tier: number } {

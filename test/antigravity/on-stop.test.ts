@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -93,6 +93,47 @@ describe("agy Stop hook", () => {
     await new Promise((r) => setTimeout(r, 1000));
     const calls = (await readFile(env.observeCallsLog, "utf-8")).trim().split("\n");
     expect(calls).toHaveLength(1);
+  });
+
+  it("preserves the cursor on a linked observations directory and captures after repair", async () => {
+    const event = await eventFromFixture("stop-event.json", env);
+    const pointerDir = join(env.memoryDir, "observer-pointers");
+    const pointerPath = join(pointerDir, "agy-fixture-conv-1.json");
+    const cursor = Buffer.from(JSON.stringify({
+      sessionKey: "agy:fixture-conv-1",
+      sessionId: "fixture-conv-1",
+      transcriptPath: env.transcriptPath,
+      lastObservedOffset: 0,
+      lastObservedTimestamp: null,
+      messagesSinceLastObservation: 0,
+      charsSinceLastObservation: 0,
+    }, null, 2) + "\n");
+    await mkdir(pointerDir);
+    await writeFile(pointerPath, cursor);
+
+    const observations = join(env.memoryDir, "observations");
+    const realObservations = join(env.testDir, "observations");
+    await rename(observations, realObservations);
+    await symlink(realObservations, observations, "dir");
+    const observer = join(env.toolsDir, "observe.sh");
+    const observerStub = await readFile(observer, "utf-8");
+    // The observer refuses the link without reading stdin. The parent can
+    // finish writing to the pipe before the child reports the refusal.
+    await writeFile(observer, observerStub.replace("#!/bin/bash\n",
+      '#!/bin/bash\nif [ -L "$MEMORY_DIR/observations" ]; then sleep 0.1; exit 1; fi\n'));
+
+    runHook("on-stop.sh", event, env);
+    expect(await readFile(pointerPath)).toEqual(cursor);
+    expect(await readOrNull(env.observeCallsLog)).toBeNull();
+
+    await unlink(observations);
+    await rename(realObservations, observations);
+    runHook("on-stop.sh", event, env);
+    expect(await waitFor(async () => (await readOrNull(env.observeCallsLog)) !== null)).toBe(true);
+    expect(await readFile(env.observeCallsLog, "utf-8")).toBe("called 0\n");
+    expect(await readFile(env.observeInputLog, "utf-8")).toContain("the-brain-watcher unit keeps restarting");
+    const updated = JSON.parse(await readFile(pointerPath, "utf-8"));
+    expect(updated.lastObservedOffset).toBe((await readFile(env.transcriptPath)).length);
   });
 
   it("refreshes generated silo context at turn end and preserves authored memory", async () => {
