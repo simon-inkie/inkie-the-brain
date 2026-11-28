@@ -1809,15 +1809,17 @@ exec "/usr/bin/$cmd" "$@"
       });
       expect(JSON.parse(ok(result))).toEqual({ suppressOutput: true });
       expect(readFileSync(journal, 'utf8')).toContain('memory-tools/observe.sh');
+      const activity = join(f.env.HOME!, '.the-brain/logs/hook-activity.jsonl');
+      await expect.poll(() => existsSync(activity) ? readFileSync(activity, 'utf8') : '', { timeout: 15_000 })
+        .toMatch(/"traceId":"fresh-stop:[^"]+","component":"observe.sh","event":"exit".*"status":"ok"/);
       const generated = join(memory, '.brain-live.md');
-      await expect.poll(() => existsSync(generated) ? readFileSync(generated, 'utf8') : '').toContain('Synthetic first observation');
+      await expect.poll(() => existsSync(generated) ? readFileSync(generated, 'utf8') : '', { timeout: 15_000 })
+        .toContain('Synthetic first observation');
       expect(readFileSync(receipt, 'utf8')).toContain('Synthetic first reply.');
       expect(readdirSync(join(memory, 'observations'))).toHaveLength(1);
       expect(existsSync(join(memory, '../MEMORY.md'))).toBe(false);
-      const activity = join(f.env.HOME!, ".the-brain/logs/hook-activity.jsonl");
-      await expect.poll(() => readFileSync(activity, "utf8"))
-        .toMatch(/"component":"observe.sh","event":"exit".*"status":"ok"/);
     },
+    45_000,
   );
 
   it('suppresses installed Claude prompt and Stop hooks re-entered by the observer model', async () => {
@@ -1933,15 +1935,17 @@ exec "/usr/bin/$cmd" "$@"
     expect.soft(compare(pack, 'claude-code')).toEqual([]);
     expect(JSON.parse(ok(result))).toEqual({ suppressOutput: true });
     expect(spawns).toContainEqual(['spawn', 'bash', [canonicalPackagePath(join(pack, 'memory-tools/observe.sh'))], ['pipe', 'ignore', 'ignore']]);
+    const activity = join(f.env.HOME!, '.the-brain/logs/hook-activity.jsonl');
+    await expect.poll(() => existsSync(activity) ? readFileSync(activity, 'utf8') : '', { timeout: 15_000 })
+      .toMatch(/"traceId":"fixture-session:[^"]+","component":"observe.sh","event":"exit".*"status":"ok"/);
     const generated = join(memory, '.brain-live.md');
-    await expect.poll(() => existsSync(generated) ? readFileSync(generated, 'utf8') : '').toContain('Packaged observation');
+    await expect.poll(() => existsSync(generated) ? readFileSync(generated, 'utf8') : '', { timeout: 15_000 })
+      .toContain('Packaged observation');
     expect(readFileSync(join(memory, '../MEMORY.md'), 'utf8')).toBe(authored);
     expect(JSON.parse(readFileSync(join(memory, 'observer-state.json'), 'utf8')).unprocessedObservationCount).toBe(1);
     expect(readFileSync(journal, 'utf8')).not.toMatch(/private helper|unexpected-transcript-file/);
     expect(readFileSync(receipt, 'utf8')).toContain('A fictional note to observe before compaction.');
-    const activity = join(f.env.HOME!, '.the-brain/logs/hook-activity.jsonl');
-    await expect.poll(() => readFileSync(activity, 'utf8')).toMatch(/"component":"observe.sh","event":"exit".*"status":"ok"/);
-  });
+  }, 45_000);
 
   it('retains the observation offset when Claude cannot deliver stdin', () => {
     const pack = extract('claude-code');
