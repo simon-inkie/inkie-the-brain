@@ -5,7 +5,7 @@
  * before compaction destroys detail) funnel through `runObservation()`.
  */
 
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { observationDryRun } from "../../../core/dry-run.mjs";
 import { resolve, join, dirname } from "node:path";
@@ -21,7 +21,8 @@ import {
   MAX_OBSERVATION_MESSAGES,
   type TranscriptMessage,
 } from "../../../core/observer/index.js";
-import { resolveMemoryDir } from "./memory-root.js";
+import { resolveHookMemory } from "./memory-root.js";
+import { resolveWorkspaceWrite } from "../../../core/workspace.js";
 
 export interface HookInput {
   session_id?: string;
@@ -95,7 +96,15 @@ async function runObservationInner(
   }
 
   const projectDir = input.cwd ?? process.cwd();
-  const memoryDir = resolveMemoryDir(projectDir);
+  const { memoryDir, workspace } = resolveHookMemory(projectDir);
+  const observations = join(memoryDir, "observations");
+  if (workspace) {
+    resolveWorkspaceWrite(workspace, observations, { within: memoryDir });
+  }
+  const existing = lstatSync(observations, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory()) {
+    return { fired: false, reason: "observations must be a real directory in the selected silo" };
+  }
   const pointersDir = join(memoryDir, "observer-pointers");
   const stateFile = join(memoryDir, "observer-state.json");
 

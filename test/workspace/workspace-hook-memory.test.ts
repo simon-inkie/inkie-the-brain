@@ -163,4 +163,35 @@ describe.runIf(process.platform === 'linux')('workspace CLI and runtime memory l
     expect(result.stderr).toContain('fired=true');
     expect(cursors(legacyMemory)).toHaveLength(1);
   });
+
+  it('keeps the legacy cursor and skips the observer when observations is a symlink', () => {
+    delete env.WORKSPACE_ROOT;
+    const project = join(f.base, 'legacy-project');
+    f.putPath(join(project, '.the-brain', 'memory_root'), 'legacy-memory\n');
+    const legacyMemory = join(caller, 'legacy-memory');
+    const alreadyObserved = readFileSync(transcript, 'utf8');
+    f.putPath(transcript, alreadyObserved + alreadyObserved);
+    const cursor = JSON.stringify({
+      sessionKey: 'cc:legacy-refused',
+      sessionId: 'legacy-refused',
+      transcriptPath: transcript,
+      lastObservedOffset: Buffer.byteLength(alreadyObserved),
+      lastObservedTimestamp: '2026-06-01T13:30:00Z',
+      messagesSinceLastObservation: 0,
+      charsSinceLastObservation: 0,
+    });
+    const cursorPath = f.putPath(join(legacyMemory, 'observer-pointers', 'cc-legacy-refused.json'), cursor);
+    const observationTarget = join(f.base, 'observation-target');
+    mkdirSync(observationTarget);
+    symlinkSync(observationTarget, join(legacyMemory, 'observations'));
+    const marker = join(f.base, 'observer-started');
+    env.FIXTURE_OBSERVER_MARKER = marker;
+    f.putPath(join(env.BRAIN_TOOLS_DIR!, 'observe.sh'), '#!/bin/bash\ntouch "$FIXTURE_OBSERVER_MARKER"\ncat >/dev/null\n');
+
+    const result = invoke(compactHook, project, 'legacy-refused');
+
+    expect(result.stderr).toContain('fired=false reason=observations must be a real directory');
+    expect(readFileSync(cursorPath, 'utf8')).toBe(cursor);
+    expect(existsSync(marker)).toBe(false);
+  });
 });
