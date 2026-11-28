@@ -155,9 +155,13 @@ export async function flushTelemetry(): Promise<void> {
 export function admitEmbeddingUnits(count: number): void {
   const tick = currentTick();
   tick.count += count;
-  if (tick.count > MAX_EMBEDS_PER_TICK) {
+  checkEmbeddingUnits(tick.count);
+}
+
+function checkEmbeddingUnits(nextCount: number): void {
+  if (nextCount > MAX_EMBEDS_PER_TICK) {
     throw new EmbedQuotaExceededError(
-      `Embed quota exceeded: ${tick.count} > ${MAX_EMBEDS_PER_TICK} per tick. ` +
+      `Embed quota exceeded: ${nextCount} > ${MAX_EMBEDS_PER_TICK} per tick. ` +
         `Indexer halted to prevent cost regression. ` +
         `Investigate before resetting MAX_EMBEDS_PER_TICK.`
     );
@@ -184,14 +188,18 @@ interface TextAttemptEstimate {
 
 /** Reserve all hosted first attempts in one durable transaction and return its UTC day. */
 export function reserveHostedTextBatch(estimates: readonly TextAttemptEstimate[]): string {
-  admitEmbeddingUnits(estimates.length);
+  const tick = currentTick();
+  const nextCount = tick.count + estimates.length;
+  checkEmbeddingUnits(nextCount);
 
   const charge = { tokens: 0, costUsd: 0, calls: estimates.length };
   for (const estimate of estimates) {
     charge.tokens += Math.round(estimate.chars / 4);
     charge.costUsd += estimate.costUsd;
   }
-  return chargeSpendLedger(charge, !!openClawTick.getStore());
+  const day = chargeSpendLedger(charge, !!openClawTick.getStore());
+  tick.count = nextCount;
+  return day;
 }
 
 /** First attempts require a current reservation. Retries need their own admission. */

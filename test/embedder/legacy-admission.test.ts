@@ -72,6 +72,22 @@ describe('legacy text admission', () => {
     expect(spend()).toMatchObject({ calls: 1, tokens: 1, costUsd: 1, openClawHostedCalls: 1 });
   });
 
+  it('leaves hosted tick units available after a rejected ledger reservation', async () => {
+    vi.stubEnv('MAX_EMBEDS_PER_TICK', '2');
+    vi.stubEnv('EMBED_DAILY_HARD_CAP_USD', '1.5');
+    const fetch = provider();
+    const { embedText, embedTexts } = await import('../../core/embedder/text.js');
+
+    await expect(embedTexts(['seed', 'next'], 'RETRIEVAL_DOCUMENT'))
+      .rejects.toThrow(/Daily embed hard cap exceeded/);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(existsSync(ledger)).toBe(false);
+
+    await expect(embedText('seed', 'RETRIEVAL_DOCUMENT')).resolves.toEqual([0.1, 0.2, 0.3]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(spend()).toMatchObject({ calls: 1, costUsd: 1 });
+  });
+
   it('reserves first attempts before transport and charges retries separately while pacing groups', async () => {
     vi.stubEnv('MAX_EMBEDS_PER_TICK', '2');
     vi.stubEnv('OPENCLAW_MAX_EMBEDS_PER_DAY', '3');
