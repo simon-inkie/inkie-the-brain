@@ -22,12 +22,15 @@
  */
 import { writeFileSync } from "fs";
 import { spawnSync } from "child_process";
-import { resolve, dirname } from "path";
+import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import {
   readTranscriptFromOffset,
   type TranscriptMessage,
 } from "../core/observer/index.js";
+import { observationDryRun } from "../core/dry-run.mjs";
+import { isWorkspaceMode, loadWorkspace, resolveWorkspaceWrite } from "../core/workspace.js";
+import { ensureParentSync, fail } from "../core/workspace-fs.js";
 
 interface Args {
   transcript: string;
@@ -149,6 +152,17 @@ function main(): void {
       );
     });
     return;
+  }
+
+  const workspace = isWorkspaceMode() && !observationDryRun() ? loadWorkspace() : null;
+  if (workspace) {
+    const authorise = (path: string) => {
+      const target = resolveWorkspaceWrite(workspace, path, { within: workspace.paths.silos });
+      if (target !== path) fail("WORKSPACE_IDENTITY_CHANGED", "replay memory path is an alias");
+      return target;
+    };
+    authorise(memoryDir);
+    ensureParentSync(join(memoryDir, "observations"), authorise);
   }
 
   const here = fileURLToPath(import.meta.url);
