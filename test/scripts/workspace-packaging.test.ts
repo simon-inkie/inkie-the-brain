@@ -817,7 +817,7 @@ export class QdrantClient {
   for (const mode of ['legacy', 'workspace'] as const) {
     it.runIf(mode === 'legacy' || process.platform === 'linux')(
       `matches the full ${mode} watcher environment across installed entrypoints`, () => {
-        const pack = extract(undefined, true);
+        const pack = realpathSync(extract(undefined, true));
         const launcher = join(pack, 'scripts/watcher-env.js');
         const watcher = join(pack, 'daemon/watcher.js');
         const file = f.putPath(join(f.root, 'watcher.env'), [
