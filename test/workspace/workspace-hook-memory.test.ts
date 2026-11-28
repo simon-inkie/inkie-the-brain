@@ -86,6 +86,19 @@ describe.runIf(process.platform === 'linux')('workspace CLI and runtime memory l
     expect(context.split('\n').slice(2, -1).join('\n').length).toBeLessThanOrEqual(60);
   });
 
+  it('routes Claude Stop to the agent selected by a declared workspace environment file', () => {
+    const project = join(f.root, 'projects', 'unlinked');
+    mkdirSync(project, { recursive: true });
+    f.manifest.externalReadOnlyEnv.push('BRAIN_ENV_FILE');
+    f.save();
+    env.BRAIN_ENV_FILE = f.putPath(join(f.root, 'hook.env'), 'AGENT_NAME=finch\n');
+
+    const result = invoke(stopHook, project, 'declared-agent');
+    expect(result.stderr).toContain('fired=true');
+    expect(cursors(f.memory)).toHaveLength(1);
+    expect(cursors(join(f.root, 'silos', 'unlinked', 'memory'))).toEqual([]);
+  });
+
   it('uses the scaffolded link in CLI, Claude Stop and PreCompact, and Antigravity Stop after moving the workspace', () => {
     const project = join(f.root, 'projects', 'org', 'nested repo');
     mkdirSync(project, { recursive: true });

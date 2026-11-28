@@ -2,7 +2,8 @@ import { existsSync, readFileSync, statSync } from "fs";
 import { resolve, join, basename } from "path";
 import { homedir } from "os";
 import { log } from "../../../core/log.js";
-import { loadWorkspace } from "../../../core/workspace.js";
+import type { Workspace } from "../../../core/workspace.js";
+import { loadFoundationEnv } from "../../../core/workspace-env.js";
 import { resolveWorkspaceMemoryDir } from "../../../core/workspace-memory.js";
 
 /**
@@ -35,9 +36,15 @@ import { resolveWorkspaceMemoryDir } from "../../../core/workspace-memory.js";
 const AGENT_NAME_RE = /^[a-z0-9][a-z0-9-]*$/i;
 
 export function resolveMemoryDir(projectDir: string): string {
+  return resolveHookMemory(projectDir).memoryDir;
+}
+
+export function resolveHookMemory(projectDir: string): { memoryDir: string; workspace: Workspace | null } {
   const project = resolve(projectDir);
-  const workspace = loadWorkspace();
-  if (workspace) return resolveWorkspaceMemoryDir(workspace, project);
+  if (process.env.WORKSPACE_ROOT?.trim()) {
+    const { workspace, values } = loadFoundationEnv();
+    if (workspace) return { workspace, memoryDir: resolveWorkspaceMemoryDir(workspace, project, values) };
+  }
   const result = resolveMemoryDirInner(project);
   log("debug", "memory-root", "resolved", {
     cwd: project,
@@ -53,7 +60,7 @@ export function resolveMemoryDir(projectDir: string): string {
       data: { tier: 5, basename: basename(project) },
     });
   }
-  return result.memoryDir;
+  return { workspace: null, memoryDir: result.memoryDir };
 }
 
 function resolveMemoryDirInner(project: string): { memoryDir: string; tier: number } {

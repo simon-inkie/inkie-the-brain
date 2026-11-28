@@ -43,8 +43,7 @@ for (const envPath of [
 }
 
 import { readInjectedMemoryBlock, workspaceInjectionBlock } from "../../../core/context-engine/memory-reader.js";
-import { resolveMemoryDir, memoryFilePath } from "./memory-root.js";
-import { loadWorkspace } from "../../../core/workspace.js";
+import { resolveHookMemory, memoryFilePath } from "./memory-root.js";
 import { readWorkspaceMemoryBytes } from "../../../core/workspace-read.js";
 import { missing } from "../../../core/workspace-fs.js";
 import { log, makeTraceId } from "../../../core/log.js";
@@ -102,7 +101,7 @@ export async function run(rawInput: string): Promise<string> {
   }
 
   const projectDir = input.cwd ?? process.cwd();
-  const memoryDir = resolveMemoryDir(projectDir);
+  const { memoryDir, workspace } = resolveHookMemory(projectDir);
   const memFile = memoryFilePath(memoryDir);
 
   const maxChars =
@@ -111,7 +110,6 @@ export async function run(rawInput: string): Promise<string> {
 
   const traceId = makeTraceId(input.session_id);
 
-  const workspace = loadWorkspace();
   let block: string;
   if (workspace) {
     const maxInputBytes = 2 * 1024 * 1024;
