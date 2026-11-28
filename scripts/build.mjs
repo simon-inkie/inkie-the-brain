@@ -342,6 +342,7 @@ brain_check_package "$brain_package_root" || ${refuse}`;
 function memoryTools(pack) {
   copy(pack, "core/dry-run.mjs", "memory-tools/dry-run.mjs");
   copy(pack, `${TOOLS}/_era-state.mjs`, "memory-tools/_era-state.mjs");
+  copy(pack, `${TOOLS}/_observation-file.mjs`, "memory-tools/_observation-file.mjs");
   const eraHelper = `${TOOLS}/_era-state.sh`;
   let eraCode = edit(source(eraHelper).toString(), 'ERA_HELPER="$SCRIPT_DIR/_era-state.mjs"',
     'readonly ERA_HELPER="$brain_package_root/memory-tools/_era-state.mjs"', eraHelper);
@@ -387,6 +388,9 @@ readonly brain_reflect="$brain_package_root/memory-tools/reflect.sh"
       text = edit(text, 'bash "$SCRIPT_DIR/build-context.sh"',
         'brain_check_child "$brain_build_context" || exit 2\nbash "$brain_build_context"', path);
       if (name === "observe.sh") {
+        text = edit(text, 'OBSERVATION_HELPER="$SCRIPT_DIR/_observation-file.mjs"',
+          'readonly OBSERVATION_HELPER="$brain_package_root/memory-tools/_observation-file.mjs"\nbrain_check_child "$OBSERVATION_HELPER" || exit 2', path);
+        text = edit(text, 'OBS_CHARS="$(node', 'brain_check_child "$OBSERVATION_HELPER" || exit 2\nOBS_CHARS="$(node', path);
         text = edit(text, 'exec bash "$SCRIPT_DIR/reflect.sh"',
           'brain_check_child "$brain_reflect" || exit 2\n        exec bash "$brain_reflect"', path);
       }

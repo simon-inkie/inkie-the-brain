@@ -1658,6 +1658,28 @@ exec "/usr/bin/$cmd" "$@"
     expect(readFileSync(journal, 'utf8')).not.toContain('persona reached encoder env');
   });
 
+  it('installed observer refuses a linked observations directory before invoking the model', () => {
+    const pack = extract('hooks');
+    const memory = join(f.base, 'silo', 'memory');
+    const outside = join(f.base, 'outside observation fixture');
+    mkdirSync(memory, { recursive: true });
+    mkdirSync(outside);
+    symlinkSync(outside, join(memory, 'observations'));
+    const model = f.putPath(join(f.base, 'tool-bin', 'fixture-refused-model'),
+      '#!/bin/bash\ncat >/dev/null\nprintf "model reached\\n" >> "$PACKAGE_JOURNAL"\nprintf "<observations>Synthetic result</observations>\\n"\n');
+    chmodSync(model, 0o755);
+
+    const result = shell(join(pack, 'memory-tools/observe.sh'), [], {
+      input: 'Synthetic conversation',
+      env: { ...legacy, MEMORY_DIR: memory, EMBED_DRY_RUN: 'false', BRAIN_MODEL_CLI: 'fixture-refused-model' },
+    });
+    expect(readFileSync(journal, 'utf8')).not.toContain('model reached');
+    expect(readdirSync(outside)).toEqual([]);
+    expect(existsSync(join(memory, 'observer-state.json'))).toBe(false);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('observations must be a real directory');
+  });
+
   it.each([['observe', 'observations'], ['reflect', 'reflections']] as const)(
     'installed %s dry-run preserves memory and its normal output is private', (name, output) => {
       const pack = extract('hooks');
