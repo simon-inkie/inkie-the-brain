@@ -20,7 +20,6 @@
  * Does NOT set AUTO_REFLECT — a single reflect.sh pass at the end
  * collapses the full backfill into one dense reflection.
  */
-import { writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -181,16 +180,15 @@ function main(): void {
   const started = Date.now();
   for (let i = 0; i < chunks.length; i++) {
     const c = chunks[i];
-    const tmpFile = `/tmp/tb-replay-${started}-${i}.txt`;
-    writeFileSync(tmpFile, formatTranscript(c));
     const cChars = c.reduce((s, m) => s + m.content.length, 0);
     const elapsed = ((Date.now() - started) / 1000).toFixed(0);
     console.log(
       `[replay] ${i + 1}/${chunks.length} — ${c.length} msgs, ${cChars} chars (t=${elapsed}s)`,
     );
-    const r = spawnSync("bash", [observeSh, "--file", tmpFile], {
+    const r = spawnSync("bash", [observeSh], {
       env: { ...process.env, MEMORY_DIR: memoryDir },
-      stdio: "inherit",
+      input: formatTranscript(c),
+      stdio: ["pipe", "inherit", "inherit"],
     });
     if (r.status === 0) ok++;
     else {
