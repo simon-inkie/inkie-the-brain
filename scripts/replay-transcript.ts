@@ -177,7 +177,7 @@ function main(): void {
   );
 
   let ok = 0;
-  let fail = 0;
+  let failedChunks = 0;
   const started = Date.now();
   for (let i = 0; i < chunks.length; i++) {
     const c = chunks[i];
@@ -194,7 +194,7 @@ function main(): void {
     });
     if (r.status === 0) ok++;
     else {
-      fail++;
+      failedChunks++;
       console.error(
         `[replay] chunk ${i + 1} failed (exit=${r.status}); continuing`,
       );
@@ -202,7 +202,7 @@ function main(): void {
   }
   const totalSec = ((Date.now() - started) / 1000).toFixed(0);
   console.log(
-    `[replay] done in ${totalSec}s: ${ok} ok / ${fail} failed / ${chunks.length} total`,
+    `[replay] done in ${totalSec}s: ${ok} ok / ${failedChunks} failed / ${chunks.length} total`,
   );
 }
 
