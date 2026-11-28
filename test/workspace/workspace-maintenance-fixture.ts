@@ -61,8 +61,8 @@ const within = (parent, path) => parent && (path === parent || path.startsWith(p
 if (process.env.FIXTURE_UNSUPPORTED === 'true') Object.defineProperty(process, 'platform', { value: 'darwin' });
 
 function record(operation, path) {
-  const name = describe(path);
   if (process.env.FIXTURE_LEGACY === 'true') return;
+  const name = describe(path);
   const area = within(root, name) ? name.slice(root.length + 1) : name;
   recordWorkspaceFixture('effects', { operation, name: area });
   if (within(external, name)) throw new Error('FORBIDDEN_EXTERNAL_WRITE');
