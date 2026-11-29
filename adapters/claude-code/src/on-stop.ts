@@ -15,9 +15,10 @@
  * Fail-open: any error → no observation + exit 0. Never blocks the agent.
  */
 
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { homedir } from "node:os";
+import { stripDryRunComment } from "../../../core/dry-run.mjs";
 
 // Candidates in precedence order: BRAIN_ENV_FILE, then ~/.the-brain/.env (the
 // documented location), then ~/io-data/.env (legacy, kept so an install that
@@ -28,13 +29,17 @@ for (const envPath of [
   resolve(homedir(), ".the-brain", ".env"),
   resolve(homedir(), "io-data", ".env"),
 ]) {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") break;
+  if (process.env.WORKSPACE_ROOT?.trim()) break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {
       const match = line.match(/^([^#]\w*)=(.+)$/);
-      if (match && !process.env[match[1]]) {
-        process.env[match[1]] = match[2].trim();
+      if (match && match[1] !== "WORKSPACE_ROOT" && !process.env[match[1]]) {
+        process.env[match[1]] = match[1] === "EMBED_DRY_RUN"
+          ? stripDryRunComment(match[2]).trim()
+          : match[2].trim();
       }
     }
   } catch {
@@ -50,6 +55,7 @@ import {
 } from "./observe-trigger.js";
 import {
   loadPointer,
+  pointerPath,
   readTranscriptFromOffset,
 } from "../../../core/observer/index.js";
 import { resolveMemoryDir } from "./memory-root.js";
@@ -59,6 +65,9 @@ export { sessionKeyFor };
 export type StopResult = TriggerResult;
 
 export async function run(rawInput: string): Promise<TriggerResult> {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") {
+    return { fired: false, reason: "Brain model session" };
+  }
   let input: HookInput;
   try {
     input = JSON.parse(rawInput);
@@ -82,20 +91,27 @@ export async function run(rawInput: string): Promise<TriggerResult> {
   const sessionKey = sessionKeyFor(projectDir, input.session_id);
   const pointer = loadPointer(pointersDir, sessionKey);
 
-  // No pointer yet → session just started, nothing accumulated. No-op.
+  // A fresh session starts at byte zero. A present but unreadable pointer
+  // cannot establish that the transcript has never been observed.
   if (!pointer) {
-    return { fired: false, reason: "no pointer — session not yet started" };
+    try {
+      if (lstatSync(pointerPath(pointersDir, sessionKey), { throwIfNoEntry: false })) {
+        return { fired: false, reason: "unreadable session pointer" };
+      }
+    } catch {
+      return { fired: false, reason: "unreadable session pointer" };
+    }
   }
 
   // Already observed this session → no-op. PreCompact handles mid-session.
-  if (pointer.lastObservedTimestamp !== null) {
+  if (pointer && pointer.lastObservedTimestamp !== null) {
     return { fired: false, reason: "already observed this session" };
   }
 
   // Check whether there is any unobserved content.
   const { messages } = readTranscriptFromOffset(
     input.transcript_path,
-    pointer.lastObservedOffset,
+    pointer ? pointer.lastObservedOffset : 0,
   );
 
   if (messages.length === 0) {
@@ -125,6 +141,7 @@ async function readStdin(): Promise<string> {
 }
 
 async function main(): Promise<void> {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") emit();
   let raw: string;
   try {
     raw = await readStdin();

@@ -1,14 +1,27 @@
 import { homedir } from "os";
 import { basename, join } from "path";
 import { readdir, readFile, stat } from "fs/promises";
-
-const CC_PROJECTS_DIR = join(homedir(), ".claude", "projects");
+import type { WorkspaceSession } from './workspace-sessions.js';
+import type { SessionRoot, WorkspaceIndexRegistry } from '../workspace-index-registry.js';
+import type { Workspace } from '../workspace.js';
 
 export interface DiscoveredSession {
   projectDir: string;
   agentName: string;
   filePath: string;
   sessionId: string;
+}
+
+interface DiscoveryResult<Session extends DiscoveredSession> {
+  sessions: Session[];
+  skippedDirs: string[];
+  unmappedDirs: string[];
+}
+
+interface WorkspaceDiscovery {
+  ws: Workspace;
+  registry: WorkspaceIndexRegistry;
+  root: SessionRoot;
 }
 
 /**
@@ -39,11 +52,15 @@ export interface DiscoveredSession {
  * attribution scheme, so both are always empty. They are the extension point
  * for a future filter, not dead weight to be pruned.
  */
-export async function discoverCCSessions(): Promise<{
-  sessions: DiscoveredSession[];
-  skippedDirs: string[];
-  unmappedDirs: string[];
-}> {
+export function discoverCCSessions(): Promise<DiscoveryResult<DiscoveredSession>>;
+export function discoverCCSessions(options: WorkspaceDiscovery): Promise<DiscoveryResult<WorkspaceSession>>;
+export async function discoverCCSessions(options?: WorkspaceDiscovery): Promise<DiscoveryResult<DiscoveredSession>> {
+  if (options) {
+    if (options.root.runtime !== 'claude') throw new Error('Claude session discovery requires a Claude root');
+    const { discoverWorkspaceSessions } = await import('./workspace-sessions.js');
+    return discoverWorkspaceSessions(options.ws, options.registry, options.root);
+  }
+  const ccProjectsDir = join(homedir(), ".claude", "projects");
   const fallbackAgentName = process.env.AGENT_NAME ?? "default";
   const sessions: DiscoveredSession[] = [];
   const skippedDirs: string[] = [];
@@ -55,13 +72,13 @@ export async function discoverCCSessions(): Promise<{
 
   let dirs: string[];
   try {
-    dirs = await readdir(CC_PROJECTS_DIR);
+    dirs = await readdir(ccProjectsDir);
   } catch {
     return { sessions, skippedDirs, unmappedDirs };
   }
 
   for (const dirName of dirs) {
-    const dirPath = join(CC_PROJECTS_DIR, dirName);
+    const dirPath = join(ccProjectsDir, dirName);
     let dirStat;
     try {
       dirStat = await stat(dirPath);

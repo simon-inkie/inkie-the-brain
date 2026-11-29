@@ -9,7 +9,7 @@ import {
   readdirSync,
   cpSync,
 } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { tmpdir } from "os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -51,7 +51,7 @@ function run(script: string, args: string[], env: Record<string, string> = {}) {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: home,
       MEMORY_DIR: memory,
-      EMBED_DRY_RUN: "true",
+      EMBED_DRY_RUN: "false",
       ...env,
     },
   });
@@ -74,8 +74,14 @@ beforeEach(() => {
   mkdirSync(join(memory, "prompts"), { recursive: true });
   mkdirSync(home, { recursive: true });
   mkdirSync(bin, { recursive: true });
-  TOOLS = join(root, "tools");
+  TOOLS = join(root, "adapters/openclaw/hooks/memory-tools");
+  mkdirSync(dirname(TOOLS), { recursive: true });
   cpSync(TOOLS_SRC, TOOLS, { recursive: true });
+  mkdirSync(join(root, "core"));
+  copyFileSync(
+    fileURLToPath(new URL("../../core/dry-run.mjs", import.meta.url)),
+    join(root, "core", "dry-run.mjs"),
+  );
   writeFileSync(join(TOOLS, "build-context.sh"), "#!/bin/bash\nexit 0\n");
   copyFileSync(join(TEMPLATES, "OBSERVATION-PROMPT.md"), join(memory, "OBSERVATION-PROMPT.md"));
   copyFileSync(join(TEMPLATES, "live-state.json"), join(memory, "live-state.json"));

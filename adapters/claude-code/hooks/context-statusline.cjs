@@ -66,15 +66,19 @@ process.stdin.on('end', () => {
       if (sessionSafe) {
         try {
           const bridgePath = path.join(os.tmpdir(), `claude-ctx-${session}.json`);
-          fs.writeFileSync(
-            bridgePath,
-            JSON.stringify({
+          const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-ctx-'));
+          try {
+            const tempPath = path.join(tempDir, 'context.json');
+            fs.writeFileSync(tempPath, JSON.stringify({
               session_id: session,
               remaining_percentage: remaining,
               used_pct: Math.round(100 - remaining),
               timestamp: Math.floor(Date.now() / 1000),
-            })
-          );
+            }), { mode: 0o600, flag: 'wx' });
+            fs.renameSync(tempPath, bridgePath);
+          } finally {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+          }
         } catch (e) {
           // best-effort, never break the statusline
         }

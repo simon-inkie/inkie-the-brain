@@ -2,10 +2,12 @@ import { QdrantClient } from "@qdrant/js-client-rest";
 import { createHash } from "crypto";
 import { config } from "../config.js";
 
-const client = new QdrantClient({
+import { guardQdrantClient, isQdrantDryRun } from "./write-gate.js";
+
+const client = guardQdrantClient(new QdrantClient({
   url: config.qdrantUrl,
   ...(config.qdrantApiKey ? { apiKey: config.qdrantApiKey } : {}),
-});
+}));
 
 export { client };
 
@@ -22,11 +24,16 @@ function pointId(collection: string, sourcePath: string, chunkIndex: number): st
   ].join("-");
 }
 
-export async function ensureCollections(): Promise<void> {
+export async function ensureCollections(names = Object.values(config.collections)): Promise<void> {
+  if (isQdrantDryRun()) return;
   const collections = await client.getCollections();
   const existing = new Set(collections.collections.map((c) => c.name));
+  if (names.some(name => !existing.has(name))) {
+    const { aliases } = await client.getAliases();
+    for (const alias of aliases) existing.add(alias.alias_name);
+  }
 
-  for (const name of Object.values(config.collections)) {
+  for (const name of names) {
     if (!existing.has(name)) {
       await client.createCollection(name, {
         vectors: {
@@ -43,7 +50,7 @@ export async function ensureCollections(): Promise<void> {
     config.collections.reflections,
     config.collections.messages,
   ]) {
-    await ensurePayloadIndex(coll, "agentName", "keyword");
+    if (names.includes(coll)) await ensurePayloadIndex(coll, "agentName", "keyword");
   }
 }
 
@@ -52,6 +59,7 @@ export async function ensurePayloadIndex(
   field: string,
   schema: "keyword" | "integer" | "float" | "geo" | "text" | "bool",
 ): Promise<void> {
+  if (isQdrantDryRun()) return;
   try {
     await client.createPayloadIndex(collection, {
       field_name: field,
@@ -206,7 +214,7 @@ export async function search(
       }
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      if (msg.includes("not found")) continue;
+      if (msg.toLowerCase().includes("not found")) continue;
       throw e;
     }
   }

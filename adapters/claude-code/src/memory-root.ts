@@ -1,12 +1,16 @@
-import { existsSync, readFileSync, statSync } from "fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "fs";
 import { resolve, join, basename } from "path";
 import { homedir } from "os";
 import { log } from "../../../core/log.js";
+import { resolveWorkspaceWrite, type Workspace } from "../../../core/workspace.js";
+import { loadFoundationEnv } from "../../../core/workspace-env.js";
+import { resolveWorkspaceMemoryDir } from "../../../core/workspace-memory.js";
 
 /**
  * Resolve the memory directory for a given Claude Code project.
  *
- * Resolution order (first match wins):
+ * With WORKSPACE_ROOT, the workspace resolver selects and confines the memory.
+ * Otherwise, the legacy resolution order applies (first match wins):
  *   0. `AGENT_NAME` env var                             — explicit persona override
  *   1. `<projectDir>/memory/`                           — project-local (directory-as-agent)
  *   2. `<projectDir>/.the-brain/memory_root`            — override file pointing elsewhere
@@ -32,7 +36,15 @@ import { log } from "../../../core/log.js";
 const AGENT_NAME_RE = /^[a-z0-9][a-z0-9-]*$/i;
 
 export function resolveMemoryDir(projectDir: string): string {
+  return resolveHookMemory(projectDir).memoryDir;
+}
+
+export function resolveHookMemory(projectDir: string): { memoryDir: string; workspace: Workspace | null } {
   const project = resolve(projectDir);
+  if (process.env.WORKSPACE_ROOT?.trim()) {
+    const { workspace, values } = loadFoundationEnv();
+    if (workspace) return { workspace, memoryDir: resolveWorkspaceMemoryDir(workspace, project, values) };
+  }
   const result = resolveMemoryDirInner(project);
   log("debug", "memory-root", "resolved", {
     cwd: project,
@@ -48,7 +60,18 @@ export function resolveMemoryDir(projectDir: string): string {
       data: { tier: 5, basename: basename(project) },
     });
   }
-  return result.memoryDir;
+  return { workspace: null, memoryDir: result.memoryDir };
+}
+
+export function observationDirectoryRefusal(memoryDir: string, workspace: Workspace | null): string | undefined {
+  const observations = join(memoryDir, "observations");
+  if (workspace) {
+    resolveWorkspaceWrite(workspace, observations, { within: memoryDir });
+  }
+  const existing = lstatSync(observations, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory()) {
+    return "observations must be a real directory in the selected silo";
+  }
 }
 
 function resolveMemoryDirInner(project: string): { memoryDir: string; tier: number } {

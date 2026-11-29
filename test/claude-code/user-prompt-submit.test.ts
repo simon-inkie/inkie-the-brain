@@ -63,6 +63,26 @@ describe("user-prompt-submit — run()", () => {
     expect(out).toContain("</the-brain>");
   });
 
+  it("prefers generated context from the resolved agent silo", async () => {
+    rmSync(join(testDir, "memory"), { recursive: true });
+    const silo = join(testDir, "synthetic-agent");
+    mkdirSync(join(silo, "memory"), { recursive: true });
+    mkdirSync(join(testDir, ".the-brain"));
+    writeFileSync(join(testDir, ".the-brain", "memory_root"), join(silo, "memory"));
+    writeFileSync(join(silo, "MEMORY.md"), `${LIVE_START}\nold silo block\n${LIVE_END}\n`);
+    writeFileSync(join(silo, "memory", ".brain-live.md"), `${LIVE_START}\nnew silo block\n${LIVE_END}\n`);
+    writeMemoryFile(`${LIVE_START}\nwrong cwd block\n${LIVE_END}\n`);
+
+    const out = await run(JSON.stringify({ cwd: testDir }));
+    expect(out).toContain("new silo block");
+    expect(out).not.toMatch(/old silo block|wrong cwd block/);
+  });
+
+  it("keeps authored MEMORY.md outside the legacy anchor fallback", async () => {
+    writeMemoryFile("Authored memory\n");
+    await expect(run(JSON.stringify({ cwd: testDir }))).resolves.toBe("");
+  });
+
   it("returns empty string on malformed stdin JSON", async () => {
     const out = await run("not-json{{{");
     expect(out).toBe("");

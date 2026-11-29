@@ -310,6 +310,8 @@ describe("on-pre-compact — background indexer spawn", () => {
     delete env.BRAIN_DEBUG;
     delete env.BRAIN_MEMORY_DIR;
     delete env.BRAIN_ROOT;
+    delete env.BRAIN_ENV_FILE;
+    delete env.EMBED_DRY_RUN;
     // Default is "info"; a level set in the surrounding shell would filter
     // out the spawn-attempt line the second case asserts on.
     delete env.BRAIN_LOG_LEVEL;
@@ -345,6 +347,21 @@ describe("on-pre-compact — background indexer spawn", () => {
     chmodSync(shim, 0o755);
     return shimDir;
   }
+
+  it("permits the indexer with a commented false in the hook env file", async () => {
+    const envFile = join(fakeHome, "hook.env");
+    writeFileSync(envFile, "EMBED_DRY_RUN=false # normal operation\n");
+    const marker = join(fakeHome, "indexer-spawned.txt");
+    const shimDir = installNodeShim();
+    const result = await runHookProcess(hookEnv({
+      BRAIN_ENV_FILE: envFile,
+      PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+      PRECOMPACT_SPAWN_MARKER: marker,
+    }), payload());
+    expect(result.code).toBe(0);
+    expect(await waitForFile(marker)).toBe(true);
+    expect(readFileSync(marker, "utf8")).toContain(`index-messages --agent ${SPAWN_TEST_AGENT}`);
+  });
 
   it("still spawns the indexer when the diagnostic log cannot be opened", async () => {
     // An ordinary FILE where ~/.the-brain/logs should be a directory: both

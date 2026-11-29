@@ -1,6 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
+  copyFileSync,
+  cpSync,
   mkdirSync,
+  readFileSync,
+  readdirSync,
   writeFileSync,
   rmSync,
   existsSync,
@@ -8,8 +12,10 @@ import {
 import { join } from "path";
 import { tmpdir } from "os";
 import { run, sessionKeyFor } from "../../adapters/claude-code/src/on-stop.js";
+import { run as runPromptSubmit } from "../../adapters/claude-code/src/user-prompt-submit.js";
 import {
   loadPointer,
+  pointerPath,
   savePointer,
 } from "../../core/observer/index.js";
 
@@ -63,7 +69,7 @@ describe("on-stop — run() (compact-only observation / session-flush)", () => {
     mkdirSync(memoryDir, { recursive: true });
     transcriptPath = join(testDir, "transcript.jsonl");
 
-    // Build a mock observe.sh that just logs its invocation.
+    // Drain the hook input before recording the detached invocation.
     toolsDir = join(testDir, "tools");
     mkdirSync(toolsDir, { recursive: true });
     // OUTSIDE testDir on purpose: observe.sh is spawned detached and may write
@@ -71,7 +77,7 @@ describe("on-stop — run() (compact-only observation / session-flush)", () => {
     observeLog = `${testDir}-observe.log`;
     writeFileSync(
       join(toolsDir, "observe.sh"),
-      `#!/bin/bash\necho "fired MEMORY_DIR=$MEMORY_DIR file=$2" >> "${observeLog}"\n`,
+      `#!/bin/bash\ncat >/dev/null\necho "fired MEMORY_DIR=$MEMORY_DIR file=$2" >> "${observeLog}"\n`,
     );
     // Must be executable for spawn
     require("fs").chmodSync(join(toolsDir, "observe.sh"), 0o755);
@@ -136,12 +142,77 @@ describe("on-stop — run() (compact-only observation / session-flush)", () => {
 
   // ── Flush conditions ─────────────────────────────────────────────────────
 
-  it("no-op when no pointer exists (session not yet started)", async () => {
-    // No pointer file written — fresh session with no accumulation.
-    writeFileSync(transcriptPath, buildTranscript(4, 40));
+  it("does not create a pointer for a fresh session without substantive content", async () => {
+    writeFileSync(transcriptPath, `${JSON.stringify({ type: "tool_use" })}\n`);
     const result = await run(makeInput());
     expect(result.fired).toBe(false);
-    expect(result.reason).toMatch(/no pointer/);
+    expect(result.reason).toMatch(/no unobserved content/);
+    expect(existsSync(pointersDir)).toBe(false);
+  });
+
+  it("does not replay a session with a present but unreadable pointer", async () => {
+    writeFileSync(transcriptPath, buildTranscript(1));
+    mkdirSync(pointersDir);
+    const pointer = pointerPath(pointersDir, sessionKeyFor(testDir, "test-session"));
+    writeFileSync(pointer, "invalid JSON");
+
+    expect(await run(makeInput())).toEqual({ fired: false, reason: "unreadable session pointer" });
+    expect(readFileSync(pointer, "utf-8")).toBe("invalid JSON");
+  });
+
+  it("observes the first completed turn with no seeded pointer and does not replay it", async () => {
+    const stagedSource = join(testDir, "isolated-source");
+    const actualTools = join(stagedSource, "adapters", "openclaw", "hooks", "memory-tools");
+    cpSync(new URL("../../adapters/openclaw/hooks/memory-tools/", import.meta.url), actualTools, { recursive: true });
+    mkdirSync(join(stagedSource, "core"));
+    copyFileSync(new URL("../../core/dry-run.mjs", import.meta.url), join(stagedSource, "core", "dry-run.mjs"));
+    copyFileSync(new URL("../../templates/OBSERVATION-PROMPT.md", import.meta.url), join(memoryDir, "OBSERVATION-PROMPT.md"));
+    copyFileSync(new URL("../../templates/live-state.json", import.meta.url), join(memoryDir, "live-state.json"));
+    // The child runs detached. Its completion receipt lets teardown wait for
+    // the real script's final writes, even after the projection appears.
+    copyFileSync(join(actualTools, "observe.sh"), join(actualTools, "observe-real.sh"));
+    writeFileSync(join(actualTools, "observe.sh"), [
+      "#!/bin/bash",
+      "status=0",
+      'bash "${0%/*}/observe-real.sh" "$@" || status=$?',
+      'printf "%s\\n" "$status" > "$FIXTURE_OBSERVER_COMPLETE"',
+      'exit "$status"',
+    ].join("\n"));
+    const model = join(testDir, "fixture-model");
+    writeFileSync(model, [
+      "#!/bin/bash",
+      'cat >> "$FIXTURE_MODEL_TRANSCRIPT"',
+      "printf '<observations>first-turn fixture observation</observations>\\n'",
+    ].join("\n"), { mode: 0o700 });
+    process.env.BRAIN_TOOLS_DIR = actualTools;
+    process.env.BRAIN_MODEL_CLI = model;
+    process.env.FIXTURE_MODEL_TRANSCRIPT = join(testDir, "model-transcript");
+    const observerComplete = join(testDir, "observer-complete");
+    process.env.FIXTURE_OBSERVER_COMPLETE = observerComplete;
+    process.env.BRAIN_ROOT = stagedSource; // No CLI in this fixture, so indexing cannot run.
+    process.env.BRAIN_ENV_FILE = join(testDir, "no-env");
+    process.env.EMBED_DRY_RUN = "false";
+    process.env.HOME = testDir;
+
+    await runPromptSubmit(makeInput({ hook_event_name: "UserPromptSubmit" }));
+    expect(existsSync(pointersDir)).toBe(false);
+    const firstTurn = buildTranscript(1);
+    writeFileSync(transcriptPath, firstTurn);
+    expect(await run(makeInput())).toEqual({ fired: true, reason: "force-fire: 2 msgs, 2 observed" });
+    await vi.waitFor(() => expect(readFileSync(observerComplete, "utf-8")).toBe("0\n"), { timeout: 4000 });
+    expect(existsSync(join(memoryDir, ".brain-live.md"))).toBe(true);
+
+    const observations = join(memoryDir, "observations");
+    const [observation] = readdirSync(observations);
+    expect(readFileSync(join(observations, observation), "utf-8")).toContain("first-turn fixture observation");
+    const modelInput = readFileSync(process.env.FIXTURE_MODEL_TRANSCRIPT, "utf-8");
+    expect(modelInput).toContain(`User: ${"u".repeat(40)} 0`);
+    expect(modelInput).toContain(`Assistant: ${"a".repeat(40)} 0`);
+    const pointer = loadPointer(pointersDir, sessionKeyFor(testDir, "test-session"));
+    expect(pointer?.lastObservedTimestamp).toEqual(expect.any(String));
+    expect(pointer?.lastObservedOffset).toBe(Buffer.byteLength(firstTurn));
+    expect(await run(makeInput())).toEqual({ fired: false, reason: "already observed this session" });
+    expect(readdirSync(observations)).toHaveLength(1);
   });
 
   it("no-op when pointer has already been observed (lastObservedTimestamp set)", async () => {

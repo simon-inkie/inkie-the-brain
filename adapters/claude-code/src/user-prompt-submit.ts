@@ -1,7 +1,7 @@
 /**
  * the-brain — Claude Code UserPromptSubmit hook handler.
  *
- * Injects the MEMORY.md IO_LIVE block as `additionalContext` on every prompt
+ * Injects the generated Brain live block as `additionalContext` on every prompt
  * so the model sees curated long-term memory, even right after a /compact.
  *
  * Fail-open: any error → emit empty additionalContext + exit 0. We never
@@ -9,8 +9,10 @@
  */
 
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { homedir } from "node:os";
+
+const workspaceSelected = Boolean(process.env.WORKSPACE_ROOT?.trim());
 
 // Best-effort env load. Claude Code hooks run in a sandboxed env that doesn't
 // inherit the user's shell vars.
@@ -24,12 +26,14 @@ for (const envPath of [
   resolve(homedir(), ".the-brain", ".env"),
   resolve(homedir(), "io-data", ".env"),
 ]) {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") break;
+  if (workspaceSelected) break;
   if (!envPath) continue;
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {
       const match = line.match(/^([^#]\w*)=(.+)$/);
-      if (match && !process.env[match[1]]) {
+      if (match && match[1] !== "WORKSPACE_ROOT" && !process.env[match[1]]) {
         process.env[match[1]] = match[2].trim();
       }
     }
@@ -38,8 +42,10 @@ for (const envPath of [
   }
 }
 
-import { readInjectedMemoryBlock } from "../../../core/context-engine/memory-reader.js";
-import { resolveMemoryDir, memoryFilePath } from "./memory-root.js";
+import { readInjectedMemoryBlock, workspaceInjectionBlock } from "../../../core/context-engine/memory-reader.js";
+import { resolveHookMemory, memoryFilePath } from "./memory-root.js";
+import { readWorkspaceMemoryBytes } from "../../../core/workspace-read.js";
+import { missing } from "../../../core/workspace-fs.js";
 import { log, makeTraceId } from "../../../core/log.js";
 
 interface HookInput {
@@ -78,6 +84,7 @@ async function readStdin(): Promise<string> {
 }
 
 export async function run(rawInput: string): Promise<string> {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") return "";
   let input: HookInput;
   try {
     input = JSON.parse(rawInput);
@@ -94,7 +101,7 @@ export async function run(rawInput: string): Promise<string> {
   }
 
   const projectDir = input.cwd ?? process.cwd();
-  const memoryDir = resolveMemoryDir(projectDir);
+  const { memoryDir, workspace } = resolveHookMemory(projectDir);
   const memFile = memoryFilePath(memoryDir);
 
   const maxChars =
@@ -103,12 +110,31 @@ export async function run(rawInput: string): Promise<string> {
 
   const traceId = makeTraceId(input.session_id);
 
-  const block = await readInjectedMemoryBlock({
-    memoryBlockSource: "file",
-    memoryFile: memFile,
-    maxInjectedChars: maxChars,
-    debug: process.env.BRAIN_DEBUG === "1",
-  });
+  let block: string;
+  if (workspace) {
+    const maxInputBytes = 2 * 1024 * 1024;
+    try {
+      const generated = readWorkspaceMemoryBytes(workspace, memoryDir, ".brain-live.md", maxInputBytes);
+      block = workspaceInjectionBlock(generated.toString("utf8"), maxChars);
+    } catch (error) {
+      if (!missing(error)) throw error;
+      try {
+        const authored = readWorkspaceMemoryBytes(workspace, dirname(memoryDir), "MEMORY.md", maxInputBytes);
+        block = workspaceInjectionBlock(authored.toString("utf8"), maxChars);
+      } catch (fallbackError) {
+        if (!missing(fallbackError)) throw fallbackError;
+        block = "";
+      }
+    }
+  } else {
+    block = await readInjectedMemoryBlock({
+      memoryBlockSource: "file",
+      memoryRoot: memoryDir,
+      memoryFile: memFile,
+      maxInjectedChars: maxChars,
+      debug: process.env.BRAIN_DEBUG === "1",
+    }, { legacyAnchorsOnly: true });
+  }
 
   if (!block.trim()) {
     log("warn", "user-prompt-submit", "empty-block", {
@@ -161,6 +187,7 @@ export function nowLine(now: Date = new Date()): string {
 }
 
 async function main(): Promise<void> {
+  if (process.env.BRAIN_ONE_SHOT_SESSION === "1") emit("");
   let raw: string;
   try {
     raw = await readStdin();

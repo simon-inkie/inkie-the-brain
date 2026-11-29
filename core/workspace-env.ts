@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { resolve } from 'node:path';
+import { parseEnv } from 'node:util';
+import { brainEnvFiles, WATCHER_CALLER_SELECTORS } from './env-files.js';
+import { isEmbedDryRun } from './dry-run.mjs';
 import { loadWorkspace, resolveWorkspaceRead, validateWorkspaceAliases, workspaceRootAliases, type Workspace } from './workspace.js';
 import { canonicalLoose, fail, missing } from './workspace-fs.js';
 import { readWorkspaceTextSync } from './workspace-read.js';
@@ -10,23 +11,51 @@ export interface FoundationEnv { workspace:Workspace|null; values:NodeJS.Process
 function entries(text:string):Array<[string,string]> {
   return text.split('\n').flatMap(line=>{const m=line.match(/^([^#]\w*)=(.+)$/); return m?[[m[1],m[2].trim()] as [string,string]]:[];});
 }
-export function loadFoundationEnv(env:NodeJS.ProcessEnv=process.env):FoundationEnv {
-  const workspace=loadWorkspace(env); const values={...env}; const warnings:string[]=[];
-  const home=env.HOME || homedir();
-  const candidates=workspace ? (env.BRAIN_ENV_FILE?.trim()?[env.BRAIN_ENV_FILE.trim()]:[]) :
-    [env.BRAIN_ENV_FILE,resolve(home,'.the-brain','.env'),resolve(home,'io-data','.env')].filter((p):p is string=>!!p);
+/** Only for the watcher. Ambiguous settings favour read-only operation. */
+export function watcherFileDryRun(text: string, parsed: string | undefined): boolean {
+  const assignments = [...text.matchAll(/^[ \t]*(export[ \t]+)?EMBED_DRY_RUN[ \t]*=([^\r\n]*)/gm)];
+  const [assignment] = assignments;
+  const raw = assignment?.[2].trim();
+  return text.startsWith('\uFEFF') || /\\[ \t]*\r?$/m.test(text) ||
+    assignments.length > 1 || Boolean(assignment?.[1]) ||
+    (raw === undefined) !== (parsed === undefined) || isEmbedDryRun(raw) || isEmbedDryRun(parsed);
+}
+
+export function* readFoundationEnvFiles(env: NodeJS.ProcessEnv, workspace: Workspace | null, warnings: string[], watcher = false) {
+  const candidates = brainEnvFiles(env, workspace !== null);
   if (workspace && candidates.length && !workspace.externalReadOnlyEnv.includes('BRAIN_ENV_FILE'))
     fail('EXTERNAL_READ_NOT_DECLARED','BRAIN_ENV_FILE must be declared, including in-root files');
+  const explicitPath = watcher ? env.BRAIN_ENV_FILE?.trim() : undefined;
   for (const path of candidates) {
-    let text:string;
-    try { text=workspace?readWorkspaceTextSync(workspace,path,256*1024):readFileSync(path,'utf8'); }
-    catch(e) {
-      const code=(e as NodeJS.ErrnoException).code;
-      if (!workspace) continue;
-      if (missing(e) || code==='EACCES' || code==='EPERM') {warnings.push('Declared environment file unavailable; retaining caller values'); continue;}
-      throw e;
+    try {
+      const text = workspace ? readWorkspaceTextSync(workspace, path, 256 * 1024) : readFileSync(path, 'utf8');
+      if (watcher && text.includes('\0')) {
+        warnings.push('Environment file contains an invalid NUL byte');
+        continue;
+      }
+      yield { path, text };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!workspace) {
+        if (code !== 'ENOENT' || path === explicitPath) warnings.push('Environment file unavailable');
+        continue;
+      }
+      if (missing(error) || code === 'EACCES' || code === 'EPERM') {
+        warnings.push('Declared environment file unavailable; retaining caller values');
+        continue;
+      }
+      throw error;
     }
-    const lines=entries(text);
+  }
+}
+
+export function loadFoundationEnv(env:NodeJS.ProcessEnv=process.env, watcher = false):FoundationEnv {
+  const workspace=loadWorkspace(env); const values={...env}; const warnings:string[]=[];
+  let dryRun = watcher && isEmbedDryRun(env.EMBED_DRY_RUN);
+  for (const { path, text } of readFoundationEnvFiles(env, workspace, warnings, watcher)) {
+    const parsed = watcher ? parseEnv(text) : undefined;
+    if (parsed) dryRun ||= watcherFileDryRun(text, parsed.EMBED_DRY_RUN);
+    const lines = parsed ? Object.entries(parsed) : entries(text);
     if (workspace) {
       const aliases=workspaceRootAliases(workspace);
       for (const [name,value] of lines) {
@@ -40,9 +69,14 @@ export function loadFoundationEnv(env:NodeJS.ProcessEnv=process.env):FoundationE
       }
     }
     for (const [name,value] of lines) {
-      if (name==='WORKSPACE_ROOT' || name==='WORKSPACE_MODE') continue;
-      if (!values[name]) values[name]=value;
+      if (name==='WORKSPACE_ROOT' || name==='WORKSPACE_MODE' || (watcher && WATCHER_CALLER_SELECTORS.some(selector => selector === name))) continue;
+      if (watcher ? values[name] === undefined : !values[name]) values[name]=value;
     }
+  }
+  if (watcher) {
+    values.EMBED_DRY_RUN = dryRun || warnings.length ? 'true' : 'false';
+    if (values.BRAIN_WATCH_EXTRAS === undefined && values.BRAIN_WATCH_EXTRAS_DEFAULT !== undefined)
+      values.BRAIN_WATCH_EXTRAS = values.BRAIN_WATCH_EXTRAS_DEFAULT;
   }
   if (workspace) validateWorkspaceAliases(workspace,values);
   return {workspace,values,warnings};

@@ -2,11 +2,27 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { closeSync } from 'node:fs';
 import { resolveWorkspaceWrite, resolveWorkspaceRead, workspaceAgentPaths, type Workspace } from './workspace.js';
 import { entryExists, fail, checkByteLimit, openHeldSync, readHeldSync, readHeldFileSync, listHeldSync } from './workspace-fs.js';
-import { readWorkspaceTextSync, readWorkspaceMemoryBytes } from './workspace-read.js';
+import { readWorkspaceBytesSync, readWorkspaceMemoryBytes } from './workspace-read.js';
 import { readDerivedMemoryState } from './workspace-derived.js';
+export function parseWorkspaceMemoryPointer(bytes: Uint8Array): string {
+  let value: string;
+  try {
+    value = new TextDecoder('utf-8', { fatal: true }).decode(bytes).trim();
+  } catch {
+    fail('WORKSPACE_MEMORY_POINTER_INVALID', 'memory pointer must be valid UTF-8');
+  }
+  if (!value || /[\r\n\0\\]/.test(value) || value.startsWith('~'))
+    fail('WORKSPACE_MEMORY_POINTER_INVALID', 'present pointer must name one authorised memory directory');
+  return value;
+}
+
+export function resolveWorkspaceMemoryPointer(ws: Workspace, value: string): string {
+  return resolveWorkspaceWrite(ws, value, { within: ws.paths.silos });
+}
+
 export function resolveWorkspaceMemoryDir(ws:Workspace,projectDir:string,env:NodeJS.ProcessEnv=ws.env):string {
   const project=resolve(projectDir);
-  const confine=(p:string)=>{if (p.startsWith('~')) fail('WRITE_OUTSIDE_WORKSPACE','HOME expansion is unavailable'); return resolveWorkspaceWrite(ws,p,{within:ws.paths.silos});};
+  const confine=(p:string)=>{if (p.startsWith('~')) fail('WRITE_OUTSIDE_WORKSPACE','HOME expansion is unavailable'); return resolveWorkspaceMemoryPointer(ws,p);};
   const name=env.AGENT_NAME?.trim();
   if (name && /^[a-z0-9][a-z0-9-]*$/i.test(name)) return confine(workspaceAgentPaths(ws,name).memoryDir);
   if (name) console.warn('[workspace] invalid AGENT_NAME; trying remaining memory tiers');
@@ -20,9 +36,7 @@ export function resolveWorkspaceMemoryDir(ws:Workspace,projectDir:string,env:Nod
   const pointer=join(project,'.the-brain','memory_root');
   resolveWorkspaceRead(ws,pointer);
   if (entryExists(pointer)) {
-    const raw=readWorkspaceTextSync(ws,pointer,4096).trim();
-    if (!raw) fail('WORKSPACE_MEMORY_POINTER_INVALID','present memory pointer must be nonblank');
-    return confine(raw);
+    return resolveWorkspaceMemoryPointer(ws, parseWorkspaceMemoryPointer(readWorkspaceBytesSync(ws,pointer,4096)));
   }
   if (env.BRAIN_MEMORY_DIR?.trim()) return confine(env.BRAIN_MEMORY_DIR.trim());
   return confine(join(ws.paths.silos,basename(project),'memory'));

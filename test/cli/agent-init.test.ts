@@ -1,30 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { resolve, join, dirname } from "node:path";
+import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
+import { legacyInitChild } from "../workspace/workspace-maintenance-fixture.js";
 
-// The CLI reads the agent target from its own repo layout and writes to
-// $HOME. We override HOME per test so ~/.the-brain/... in the CLI
-// resolves to a disposable tmpdir and never touches the real user.
-const here = fileURLToPath(import.meta.url);
-const repoRoot = resolve(dirname(here), "..", "..");
-const cliPath = join(repoRoot, "cli", "index.ts");
-
-function runCli(
-  args: string[],
-  envHome: string,
-): { stdout: string; stderr: string; status: number | null } {
-  const result = spawnSync("npx", ["tsx", cliPath, ...args], {
-    env: { ...process.env, HOME: envHome },
-    encoding: "utf-8",
-  });
-  return {
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-    status: result.status,
-  };
+function runCli(args: string[], envHome: string) {
+  return legacyInitChild(envHome, args);
 }
 
 describe("agent init", () => {
@@ -44,7 +25,7 @@ describe("agent init", () => {
 
   it("creates the agent dir with the expected 4-file seed kit", () => {
     const r = runCli(["agent", "init", "test-agent"], fakeHome);
-    expect(r.status).toBe(0);
+    expect(r.status, r.stderr).toBe(0);
 
     const memory = join(fakeHome, ".the-brain", "agents", "test-agent", "memory");
     expect(existsSync(memory)).toBe(true);
@@ -107,11 +88,7 @@ describe("agent init", () => {
   });
 
   it("never reads stdin: runs to completion with stdin closed", () => {
-    const result = spawnSync("npx", ["tsx", cliPath, "agent", "init", "no-tty"], {
-      env: { ...process.env, HOME: fakeHome },
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const result = runCli(["agent", "init", "no-tty"], fakeHome);
     expect(result.status).toBe(0);
   });
 

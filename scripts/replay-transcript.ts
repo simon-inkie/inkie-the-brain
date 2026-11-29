@@ -20,14 +20,16 @@
  * Does NOT set AUTO_REFLECT — a single reflect.sh pass at the end
  * collapses the full backfill into one dense reflection.
  */
-import { writeFileSync } from "fs";
 import { spawnSync } from "child_process";
-import { resolve, dirname } from "path";
+import { resolve, dirname, join } from "path";
 import { fileURLToPath } from "url";
 import {
   readTranscriptFromOffset,
   type TranscriptMessage,
 } from "../core/observer/index.js";
+import { observationDryRun } from "../core/dry-run.mjs";
+import { isWorkspaceMode, loadWorkspace, resolveWorkspaceWrite } from "../core/workspace.js";
+import { ensureParentSync, fail } from "../core/workspace-fs.js";
 
 interface Args {
   transcript: string;
@@ -151,6 +153,17 @@ function main(): void {
     return;
   }
 
+  const workspace = isWorkspaceMode() && !observationDryRun() ? loadWorkspace() : null;
+  if (workspace) {
+    const authorise = (path: string) => {
+      const target = resolveWorkspaceWrite(workspace, path, { within: workspace.paths.silos });
+      if (target !== path) fail("WORKSPACE_IDENTITY_CHANGED", "replay memory path is an alias");
+      return target;
+    };
+    authorise(memoryDir);
+    ensureParentSync(join(memoryDir, "observations"), authorise);
+  }
+
   const here = fileURLToPath(import.meta.url);
   const observeSh = resolve(
     dirname(here),
@@ -163,24 +176,23 @@ function main(): void {
   );
 
   let ok = 0;
-  let fail = 0;
+  let failedChunks = 0;
   const started = Date.now();
   for (let i = 0; i < chunks.length; i++) {
     const c = chunks[i];
-    const tmpFile = `/tmp/tb-replay-${started}-${i}.txt`;
-    writeFileSync(tmpFile, formatTranscript(c));
     const cChars = c.reduce((s, m) => s + m.content.length, 0);
     const elapsed = ((Date.now() - started) / 1000).toFixed(0);
     console.log(
       `[replay] ${i + 1}/${chunks.length} — ${c.length} msgs, ${cChars} chars (t=${elapsed}s)`,
     );
-    const r = spawnSync("bash", [observeSh, "--file", tmpFile], {
+    const r = spawnSync("bash", [observeSh], {
       env: { ...process.env, MEMORY_DIR: memoryDir },
-      stdio: "inherit",
+      input: formatTranscript(c),
+      stdio: ["pipe", "inherit", "inherit"],
     });
     if (r.status === 0) ok++;
     else {
-      fail++;
+      failedChunks++;
       console.error(
         `[replay] chunk ${i + 1} failed (exit=${r.status}); continuing`,
       );
@@ -188,7 +200,7 @@ function main(): void {
   }
   const totalSec = ((Date.now() - started) / 1000).toFixed(0);
   console.log(
-    `[replay] done in ${totalSec}s: ${ok} ok / ${fail} failed / ${chunks.length} total`,
+    `[replay] done in ${totalSec}s: ${ok} ok / ${failedChunks} failed / ${chunks.length} total`,
   );
 }
 

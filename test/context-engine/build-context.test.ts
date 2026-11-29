@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdir, writeFile, readFile, rm, chmod, access, symlink, utimes } from "node:fs/promises";
+import { mkdir, writeFile, readFile, rm, chmod, access, symlink, utimes, copyFile, readdir, realpath } from "node:fs/promises";
 import { constants } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile);
  * Sets up a temp directory mimicking the workspace/memory layout,
  * stubs out compress-era.sh (since it calls Claude CLI), and runs
  * build-context.sh against the temp layout to verify three-zone
- * assembly and MEMORY.md splicing.
+ * assembly and generated live-block publication.
  */
 
 import { fileURLToPath } from "node:url";
@@ -43,7 +43,7 @@ let refDir: string;
 let promptsDir: string;
 
 beforeEach(async () => {
-  testDir = join(tmpdir(), `the-brain-build-ctx-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  testDir = join(await realpath(tmpdir()), `the-brain-build-ctx-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   workspaceDir = testDir;
   memoryDir = join(testDir, "memory");
   toolsDir = join(memoryDir, "tools");
@@ -56,35 +56,28 @@ beforeEach(async () => {
   await mkdir(refDir, { recursive: true });
   await mkdir(promptsDir, { recursive: true });
 
-  // Stub compress-era.sh — just copies input reflections into era-summary.md
+  // The stub writes only to the generation provided by build-context.sh.
   const stubCompressEra = `#!/bin/bash
 set -euo pipefail
-MEMORY_DIR="$(dirname "$(cd "$(dirname "$0")" && pwd)")"
-ERA_FILE="$MEMORY_DIR/era-summary.md"
+[ "$3" = --stage-output ]
+ERA_FILE="$4/era-summary.md"
 INPUT="$2"
+LATEST=""
 echo "Compressed era summary stub" > "$ERA_FILE"
-for f in $(find -L "$INPUT" -maxdepth 1 -name '*.md' -type f 2>/dev/null | sort); do
-  echo "- $(basename "$f")" >> "$ERA_FILE"
-done
+while IFS= read -r file; do
+  name="$(basename "$file" .md)"
+  LATEST="\${name:0:10}"
+  echo "- $name" >> "$ERA_FILE"
+done < <(find -L "$INPUT" -maxdepth 1 -name '*.md' -type f | sort)
+printf '{"level":%s,"coverageLatestReflectionDate":"%s"}\\n' "$1" "$LATEST" > "$4/era-summary.meta.json"
 `;
   await writeFile(join(toolsDir, "compress-era.sh"), stubCompressEra);
   await chmod(join(toolsDir, "compress-era.sh"), 0o755);
-
-  // Stub _log.sh — build-context.sh sources it best-effort and then calls
-  // `log` unconditionally; without a stub every run dies "command not found".
-  await writeFile(join(toolsDir, "_log.sh"), "log() { :; }\n");
-
-  // Copy build-context.sh into our test layout
-  const buildContextSrc = await readFile(BUILD_CONTEXT_SH, "utf8");
-  await writeFile(join(toolsDir, "build-context.sh"), buildContextSrc);
-  await chmod(join(toolsDir, "build-context.sh"), 0o755);
-
-  // build-context.sh sources _log.sh from $SCRIPT_DIR — copy it alongside.
-  // Without this the source fails silently (2>/dev/null || true) and `log`
-  // is undefined → tests exit with "log: command not found".
-  const logShSrc = await readFile(LOG_SH, "utf8");
-  await writeFile(join(toolsDir, "_log.sh"), logShSrc);
-  await chmod(join(toolsDir, "_log.sh"), 0o755);
+  await copyFile(BUILD_CONTEXT_SH, join(toolsDir, "build-context.sh"));
+  await copyFile(LOG_SH, join(toolsDir, "_log.sh"));
+  for (const helper of ["_era-state.sh", "_era-state.mjs"]) {
+    await copyFile(join(dirname(BUILD_CONTEXT_SH), helper), join(toolsDir, helper));
+  }
 
   // Default live-state.json
   await writeFile(
@@ -118,6 +111,10 @@ async function readMemoryMd(): Promise<string> {
   return readFile(join(workspaceDir, "MEMORY.md"), "utf8");
 }
 
+async function readLiveBlock(): Promise<string> {
+  return readFile(join(memoryDir, ".brain-live.md"), "utf8");
+}
+
 async function addReflection(name: string, content: string): Promise<void> {
   await writeFile(join(refDir, `${name}.md`), content);
 }
@@ -130,28 +127,40 @@ async function addObservation(name: string, content: string): Promise<void> {
   await utimes(join(obsDir, `${name}.md`), futureTime, futureTime);
 }
 
-async function runBuildContext(): Promise<{ stdout: string; stderr: string }> {
-  return execFileAsync("bash", [join(toolsDir, "build-context.sh")], {
-    env: {
-      ...process.env,
-      // Override HOME isn't enough — the script uses SCRIPT_DIR-relative paths
-    },
+async function publishedEraDirectory(): Promise<string> {
+  const pointer = await readFile(join(memoryDir, ".era-current"), "utf8");
+  expect(pointer).toMatch(/^\.era-gen\.[A-Za-z0-9_-]+\n$/);
+  return join(memoryDir, pointer.trim());
+}
+
+function fixtureEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return { ...process.env, HOME: testDir, MEMORY_DIR: memoryDir, WORKSPACE_DIR: workspaceDir, ...overrides };
+}
+
+async function runBuildContext(...args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return execFileAsync("bash", [join(toolsDir, "build-context.sh"), ...args], {
+    env: fixtureEnv(),
     timeout: 10000,
   });
 }
 
 describe("build-context.sh", () => {
-  it("fails if MEMORY.md is missing", async () => {
-    await expect(runBuildContext()).rejects.toThrow();
+  it("publishes the generated context without an authored MEMORY.md", async () => {
+    await runBuildContext();
+    await expect(readMemoryMd()).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readLiveBlock()).toContain("Live Observation Context");
   });
 
-  it("fails if MEMORY.md is missing anchors", async () => {
-    await writeMemoryMd("# Memory\nNo anchors here.");
-    await expect(runBuildContext()).rejects.toThrow();
+  it("leaves authored MEMORY.md with no markers intact", async () => {
+    const authored = "# Memory\nNo anchors here.";
+    await writeMemoryMd(authored);
+    await runBuildContext();
+    expect(await readMemoryMd()).toBe(authored);
+    expect(await readLiveBlock()).toContain("Live Observation Context");
   });
 
-  it("rebuilds the live block between anchors with no reflections or observations", async () => {
-    await writeMemoryMd([
+  it("builds a standalone anchored block with no reflections or observations", async () => {
+    const authored = [
       "# My Memory",
       "",
       "Some content above.",
@@ -161,15 +170,14 @@ describe("build-context.sh", () => {
       "<!-- IO_LIVE_END -->",
       "",
       "Some content below.",
-    ].join("\n"));
+    ].join("\n");
+    await writeMemoryMd(authored);
 
     await runBuildContext();
-    const result = await readMemoryMd();
-
-    // Content outside anchors is preserved
-    expect(result).toContain("My Memory");
-    expect(result).toContain("Some content above.");
-    expect(result).toContain("Some content below.");
+    const result = await readLiveBlock();
+    expect(await readMemoryMd()).toBe(authored);
+    expect(result).not.toContain("Some content above.");
+    expect(result).not.toContain("Some content below.");
 
     // Live block was replaced
     expect(result).not.toContain("old content here");
@@ -195,7 +203,7 @@ describe("build-context.sh", () => {
     await addReflection("2026-04-02", "Second reflection content");
 
     await runBuildContext();
-    const result = await readMemoryMd();
+    const result = await readLiveBlock();
 
     expect(result).toContain("First reflection content");
     expect(result).toContain("Second reflection content");
@@ -219,7 +227,7 @@ describe("build-context.sh", () => {
     await addReflection("2026-04-10", "Hot three");
 
     await runBuildContext();
-    const result = await readMemoryMd();
+    const result = await readLiveBlock();
 
     // Hot zone should have the last 3
     expect(result).toContain("Hot one");
@@ -229,6 +237,17 @@ describe("build-context.sh", () => {
     // Era summary should have been rebuilt (compress-era stub was called)
     expect(result).toContain("Era Summary");
     expect(result).toContain("Compressed era summary stub");
+
+    const generation = await publishedEraDirectory();
+    const metadata = JSON.parse(await readFile(join(generation, "era-summary.meta.json"), "utf8"));
+    const state = JSON.parse(await readFile(join(generation, "live-state.json"), "utf8"));
+    expect(metadata.coverageLatestReflectionDate).toBe("2026-03-15");
+    expect(state.eraCoverageThroughReflectionDate).toBe("2026-03-15");
+    expect(state.eraCoveredReflections).toEqual(["2026-03-01.md", "2026-03-15.md"]);
+    expect(await readFile(join(memoryDir, "era-summary.md"), "utf8")).toBe("");
+    const { stdout } = await runBuildContext("--emit");
+    expect(stdout).toContain("Compressed era summary stub");
+    expect(await publishedEraDirectory()).toBe(generation);
   });
 
   it("includes unprocessed observations newer than the latest reflection", async () => {
@@ -242,30 +261,21 @@ describe("build-context.sh", () => {
     await addObservation("2026-04-02-14-30", "New observation after reflection");
 
     await runBuildContext();
-    const result = await readMemoryMd();
+    const result = await readLiveBlock();
 
     expect(result).toContain("New observation after reflection");
     expect(result).toContain("Unprocessed Observations");
   });
 
-  it("preserves content outside the anchor markers", async () => {
+  it("never rewrites a legacy authored file containing a historical live block", async () => {
     const headerContent = "# alice's Memory\n\nThis is important non-live content.\n\n## Projects\n- Widgets\n- The Brain\n";
     const footerContent = "\n## Notes\nSome trailing notes.\n";
-    await writeMemoryMd(
-      `${headerContent}<!-- IO_LIVE_START -->\nold live block\n<!-- IO_LIVE_END -->${footerContent}`,
-    );
+    const authored = `${headerContent}<!-- IO_LIVE_START -->\nold live block\n<!-- IO_LIVE_END -->${footerContent}`;
+    await writeMemoryMd(authored);
 
     await runBuildContext();
-    const result = await readMemoryMd();
-
-    expect(result).toContain("alice's Memory");
-    expect(result).toContain("This is important non-live content.");
-    expect(result).toContain("Projects");
-    expect(result).toContain("Widgets");
-    expect(result).toContain("The Brain");
-    expect(result).toContain("Some trailing notes.");
-    // Old block was replaced
-    expect(result).not.toContain("old live block");
+    expect(await readMemoryMd()).toBe(authored);
+    expect(await readLiveBlock()).not.toContain("old live block");
   });
 
   it("updates live-state.json with block metrics after rebuild", async () => {
@@ -278,7 +288,7 @@ describe("build-context.sh", () => {
     await runBuildContext();
 
     const state = JSON.parse(
-      await readFile(join(memoryDir, "live-state.json"), "utf8"),
+      await readFile(join(await publishedEraDirectory(), "live-state.json"), "utf8"),
     );
     expect(state.lastBlockCharCount).toBeGreaterThan(0);
     expect(state.lastRebuildAt).toBeTruthy();
@@ -286,8 +296,8 @@ describe("build-context.sh", () => {
 });
 
 describe("--emit mode (agy adapter)", () => {
-  // --emit renders the three-zone block to stdout and exits: no MEMORY.md
-  // splice, no era rebuild, no live-state writes. PreInvocation fires per
+  // --emit renders the three-zone block to stdout and exits: no generated
+  // block, era rebuild or live-state writes. PreInvocation fires per
   // model call, so the flag must be a pure read.
   const AGENT = "tagent";
 
@@ -305,7 +315,7 @@ describe("--emit mode (agy adapter)", () => {
 
   async function runEmit(): Promise<{ stdout: string; stderr: string }> {
     return execFileAsync("bash", [join(toolsDir, "build-context.sh"), "--emit"], {
-      env: { ...process.env, HOME: testDir, AGENT_NAME: AGENT },
+      env: fixtureEnv({ AGENT_NAME: AGENT }),
       timeout: 10000,
     });
   }
@@ -317,12 +327,42 @@ describe("--emit mode (agy adapter)", () => {
     expect(stdout).toContain("An unprocessed observation for emit");
   });
 
+  it("does not export selected era text to jq when ERA_SNAPSHOT was inherited", async () => {
+    const secret = "Synthetic era canary visible only in the returned live block";
+    await writeFile(join(memoryDir, "era-summary.md"), secret + "\n");
+    const tools = join(testDir, "checked-path");
+    const journal = join(testDir, "snapshot-check");
+    await mkdir(tools);
+    const jq = execFileSync("sh", ["-c", "command -v jq"], { encoding: "utf8" }).trim();
+    await writeFile(join(tools, "jq"), `#!/bin/bash
+if [[ "${"$"}{ERA_SNAPSHOT-}" == *${JSON.stringify(secret)}* ]]; then
+    echo "leaked" >> "${"$"}SNAPSHOT_JOURNAL"
+else
+    echo "checked" >> "${"$"}SNAPSHOT_JOURNAL"
+fi
+exec ${JSON.stringify(jq)} "${"$"}@"
+`, { mode: 0o755 });
+    const { stdout } = await execFileAsync("bash", [join(toolsDir, "build-context.sh"), "--emit"], {
+      env: fixtureEnv({
+        ERA_SNAPSHOT: "inherited value",
+        SNAPSHOT_JOURNAL: journal,
+        PATH: `${tools}:${process.env.PATH}`,
+      }),
+      timeout: 10000,
+    });
+    expect(stdout).toContain(secret);
+    const checks = (await readFile(journal, "utf8")).trim().split("\n");
+    expect(checks.length).toBeGreaterThan(0);
+    expect(new Set(checks)).toEqual(new Set(["checked"]));
+  });
+
   it("leaves MEMORY.md byte-for-byte unchanged", async () => {
     const before = await readMemoryMd();
     await runEmit();
     const after = await readMemoryMd();
     expect(after).toBe(before);
     expect(after).toContain("stale spliced content");
+    await expect(readLiveBlock()).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("leaves live-state.json unchanged (no metrics write)", async () => {
@@ -332,19 +372,99 @@ describe("--emit mode (agy adapter)", () => {
     expect(after).toBe(before);
   });
 
+  it("refuses a missing selected generation without loading the flat era", async () => {
+    await writeFile(join(memoryDir, "era-summary.md"), "flat era fixture");
+    await writeFile(join(memoryDir, ".era-current"), ".era-gen.missing1\n");
+
+    await expect(runEmit()).rejects.toMatchObject({ stdout: "" });
+    expect(await readFile(join(memoryDir, ".era-current"), "utf8")).toBe(".era-gen.missing1\n");
+    expect(await readFile(join(memoryDir, "era-summary.md"), "utf8")).toBe("flat era fixture");
+  });
+
+  it("retries the whole reader snapshot when a selected generation is pruned", async () => {
+    const old = join(memoryDir, ".era-gen.old00001");
+    const next = join(memoryDir, ".era-gen.new00002");
+    const selector = join(memoryDir, ".era-current");
+    const flat = JSON.parse(await readFile(join(memoryDir, "live-state.json"), "utf8"));
+    for (const [dir, level, summary] of [[old, 0, "old summary"], [next, 3, "new summary"]] as const) {
+      await mkdir(dir);
+      await writeFile(join(dir, "live-state.json"), JSON.stringify({ ...flat, eraCompressionLevel: level }));
+      await writeFile(join(dir, "era-summary.meta.json"), "{}");
+      await writeFile(join(dir, "era-summary.md"), summary);
+    }
+    await writeFile(selector, ".era-gen.old00001\n");
+    const fault = join(testDir, "prune-during-read.mjs");
+    await writeFile(fault, `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFileSync;
+fs.readFileSync = function(path, ...args) {
+  const value = read(path, ...args);
+  if (path === ${JSON.stringify(join(old, "live-state.json"))}) {
+    const selector = ${JSON.stringify(selector)};
+    fs.writeFileSync(selector + '.pending', '.era-gen.new00002\\n');
+    fs.renameSync(selector + '.pending', selector);
+    fs.rmSync(${JSON.stringify(old)}, { recursive: true });
+  }
+  return value;
+};
+syncBuiltinESMExports();
+`);
+    const { stdout } = await execFileAsync("bash", [join(toolsDir, "build-context.sh"), "--emit"], {
+      env: fixtureEnv({ NODE_OPTIONS: `--import=${fault}` }),
+      timeout: 10000,
+    });
+    expect(stdout).toContain("era level=3");
+    expect(stdout).toContain("new summary");
+    expect(stdout).not.toContain("old summary");
+  });
+
+  it("keeps four generations and sweeps only old abandoned era scratch", async () => {
+    const oldStage = join(memoryDir, ".era-stage.old00001");
+    const youngStage = join(memoryDir, ".era-stage.new00002");
+    const unrelated = join(memoryDir, ".era-stage.other");
+    const oldBlock = join(memoryDir, ".era-block.old00001");
+    const futureOrphan = join(memoryDir, ".era-gen.orphan01");
+    await Promise.all([oldStage, youngStage, unrelated, futureOrphan].map(dir => mkdir(dir)));
+    await writeFile(oldBlock, "old staged block");
+    const stale = new Date(Date.now() - 48 * 60 * 60 * 1000);
+    await Promise.all([oldStage, oldBlock, unrelated].map(path => utimes(path, stale, stale)));
+    const future = new Date(Date.now() + 48 * 60 * 60 * 1000);
+    await utimes(futureOrphan, future, future);
+    const published: string[] = [];
+    for (let run = 0; run < 6; run++) {
+      await execFileAsync("bash", [join(toolsDir, "build-context.sh")], {
+        env: fixtureEnv({ AGENT_NAME: AGENT }),
+        timeout: 10000,
+      });
+      published.push(await readFile(join(memoryDir, ".era-current"), "utf8").then(s => s.trim()));
+    }
+    const entries = await readdir(memoryDir);
+    expect(entries.filter(entry => entry.startsWith(".era-gen.")).sort()).toEqual(
+      [...published.slice(-4), ".era-gen.orphan01"].sort(),
+    );
+    const history = await readFile(join(memoryDir, published.at(-1)!, ".era-history"), "utf8");
+    expect(history.trim().split("\n")).toEqual(published.slice(-4, -1).reverse());
+    expect(entries).toContain(".era-stage.new00002");
+    expect(entries).toContain(".era-stage.other");
+    expect(entries).not.toContain(".era-stage.old00001");
+    expect(entries).not.toContain(".era-block.old00001");
+    expect((await runEmit()).stdout).toContain("Live Observation Context");
+  });
+
   it("works without MEMORY.md present (agy degraded workspaces)", async () => {
     await rm(join(workspaceDir, "MEMORY.md"));
     const { stdout } = await runEmit();
     expect(stdout).toContain("Live Observation Context");
   });
 
-  it("splice path still rewrites MEMORY.md when the flag is absent (control)", async () => {
+  it("default path publishes the live block when the flag is absent (control)", async () => {
     await execFileAsync("bash", [join(toolsDir, "build-context.sh")], {
-      env: { ...process.env, HOME: testDir, AGENT_NAME: AGENT },
+      env: fixtureEnv({ AGENT_NAME: AGENT }),
       timeout: 10000,
     });
-    const result = await readMemoryMd();
-    expect(result).not.toContain("stale spliced content");
+    expect(await readMemoryMd()).toContain("stale spliced content");
+    expect(await readLiveBlock()).toContain("A hot reflection for emit");
   });
 });
 
@@ -362,7 +482,7 @@ describe("--cached mode", () => {
     envOverrides: Record<string, string> = {},
   ): Promise<{ stdout: string; stderr: string }> {
     return execFileAsync("bash", [join(toolsDir, "build-context.sh"), "--cached"], {
-      env: { ...process.env, ...envOverrides },
+      env: fixtureEnv(envOverrides),
       timeout: 10000,
     });
   }
@@ -487,7 +607,7 @@ describe("--cached hard total-cap + unprocessed bound", () => {
     envOverrides: Record<string, string> = {},
   ): Promise<{ stdout: string; stderr: string }> {
     return execFileAsync("bash", [join(toolsDir, "build-context.sh"), "--cached"], {
-      env: { ...process.env, ...envOverrides },
+      env: fixtureEnv(envOverrides),
       timeout: 10000,
     });
   }
@@ -590,7 +710,7 @@ describe("build-context.sh without flock and with BSD stat (macOS)", () => {
   const NEEDED_TOOLS = [
     "bash", "jq", "find", "sort", "grep", "awk", "mktemp", "mv", "rm", "cat",
     "dirname", "basename", "ln", "date", "mkdir", "kill", "head", "tail", "sed",
-    "tr", "wc", "cut", "env", "touch", "chmod", "sleep",
+    "tr", "wc", "cut", "env", "touch", "chmod", "sleep", "node", "cp", "rmdir",
   ];
 
   let macBin: string;
@@ -671,10 +791,10 @@ exit 1
     macBin = await makeBin("macbin", { flock: false, perl: true });
   });
 
-  async function runMac(): Promise<{ stdout: string; stderr: string }> {
+  async function runMac(overrides: NodeJS.ProcessEnv = {}): Promise<{ stdout: string; stderr: string }> {
     // /bin/bash, like the older tests' intent: bash 3.2 on the macOS runner.
     return execFileAsync("/bin/bash", [join(toolsDir, "build-context.sh")], {
-      env: { ...process.env, PATH: macBin },
+      env: fixtureEnv({ PATH: macBin, ...overrides }),
       timeout: 10000,
     });
   }
@@ -691,34 +811,33 @@ exit 1
   it("the PATH really has no flock (guards the harness itself)", async () => {
     await expect(
       execFileAsync(join(macBin, "bash"), ["-c", "command -v flock"], {
-        env: { ...process.env, PATH: macBin },
+        env: fixtureEnv({ PATH: macBin }),
       }),
     ).rejects.toThrow();
   });
 
   it("rebuilds the live block instead of skipping as 'another instance'", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     await addReflection("2026-06-20", "A reflection about macOS");
     await addObservation("2026-06-21-09-00", "A fresh observation about macOS");
 
     const { stderr } = await runMac();
     expect(stderr).not.toContain("another instance is running");
 
-    const result = await readMemoryMd();
+    const result = await readLiveBlock();
     expect(result).not.toContain("stale live block");
     expect(result).toContain("A reflection about macOS");
     // Needs the BSD-compatible mtime path to classify the observation.
     expect(result).toContain("A fresh observation about macOS");
-    expect(result).toContain("tail");
   });
 
   it("releases its lock when it finishes, so back-to-back runs both work", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     await runMac();
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const { stderr } = await runMac();
     expect(stderr).not.toContain("another instance is running");
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    expect(await readLiveBlock()).not.toContain("stale live block");
   });
 
   /**
@@ -812,7 +931,7 @@ exec "${real}" "$@"
 
   function startHolder(binDir: string): Holder {
     const child = spawn("/bin/bash", [join(toolsDir, "build-context.sh")], {
-      env: { ...process.env, PATH: binDir },
+      env: fixtureEnv({ PATH: binDir }),
       detached: true, // own process group, so the whole run can be killed
       stdio: "ignore",
     });
@@ -826,13 +945,13 @@ exec "${real}" "$@"
 
   async function runIn(binDir: string): Promise<{ stdout: string; stderr: string }> {
     return execFileAsync("/bin/bash", [join(toolsDir, "build-context.sh")], {
-      env: { ...process.env, PATH: binDir },
+      env: fixtureEnv({ PATH: binDir }),
       timeout: 10000,
     });
   }
 
   it("a run paused right after the lock is created keeps it (even past the old 5s staleness limit)", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const holderBin = await gatedBin("holder-bin", false);
     const holder = startHolder(holderBin);
     await waitForFile(join(testDir, "gate", "started"));
@@ -843,38 +962,38 @@ exec "${real}" "$@"
     for (let i = 0; i < 3; i++) {
       const { stderr } = await runMac();
       expect(stderr).toContain("another instance is running");
-      expect(await readMemoryMd()).toBe(ANCHORED);
+      expect(await readLiveBlock()).toBe(ANCHORED);
     }
 
     await release();
     expect(await holder.done).toBe(0);
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    expect(await readLiveBlock()).not.toContain("stale live block");
 
     // Lock released on exit: the next run is a normal run.
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const next = await runMac();
     expect(next.stderr).not.toContain("another instance is running");
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    expect(await readLiveBlock()).not.toContain("stale live block");
   }, 30000);
 
   it("a run paused after opening the lock file but before locking neither blocks nor corrupts", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const holder = startHolder(await preLockBin("pre-lock"));
     await waitForFile(join(testDir, "gate", "started"));
 
     // It holds nothing yet, so another run proceeds normally.
     const { stderr } = await runMac();
     expect(stderr).not.toContain("another instance is running");
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    expect(await readLiveBlock()).not.toContain("stale live block");
 
     // Resumed, it takes the (now free) lock and finishes cleanly.
     await release();
     expect(await holder.done).toBe(0);
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    expect(await readLiveBlock()).not.toContain("stale live block");
   });
 
   it("a holder killed at the pause point frees the lock with no reclaim step", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const holderBin = await gatedBin("holder-bin", false);
     const holder = startHolder(holderBin);
     await waitForFile(join(testDir, "gate", "started"));
@@ -884,73 +1003,80 @@ exec "${real}" "$@"
 
     const { stderr } = await runMac();
     expect(stderr).not.toContain("another instance is running");
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    expect(await readLiveBlock()).not.toContain("stale live block");
   });
 
   itFlock("mixed PATH: a flock(1) holder excludes a perl-only run", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const holder = startHolder(await gatedBin("with-flock", true));
     await waitForFile(join(testDir, "gate", "started"));
 
     const { stderr } = await runMac(); // macBin has perl but no flock
     expect(stderr).toContain("another instance is running");
-    expect(await readMemoryMd()).toBe(ANCHORED);
+    expect(await readLiveBlock()).toBe(ANCHORED);
 
     await release();
     expect(await holder.done).toBe(0);
   });
 
   itFlock("mixed PATH: a perl-only holder excludes a flock(1) run", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const holder = startHolder(await gatedBin("perl-only", false));
     await waitForFile(join(testDir, "gate", "started"));
 
     const flockBin = await makeBin("flock-bin", { flock: true, perl: false });
     const { stderr } = await runIn(flockBin);
     expect(stderr).toContain("another instance is running");
-    expect(await readMemoryMd()).toBe(ANCHORED);
+    expect(await readLiveBlock()).toBe(ANCHORED);
 
     await release();
     expect(await holder.done).toBe(0);
   });
 
-  it("a flock failure that is not contention warns and runs unlocked instead of skipping", async () => {
-    await writeMemoryMd(ANCHORED);
+  it("a lock error other than contention refuses publication", async () => {
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const failBin = await makeBin("perl-fails", { flock: false, perl: false });
     // perl stand-in: exit 3, what the lock snippet returns for an flock error
     // other than "would block" (for example ENOLCK).
     await writeFile(join(failBin, "perl"), "#!/bin/sh\nexit 3\n");
     await chmod(join(failBin, "perl"), 0o755);
 
-    const { stderr } = await runIn(failBin);
-    expect(stderr).toContain("no usable file lock");
-    expect(stderr).not.toContain("another instance is running");
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    await expect(runIn(failBin)).rejects.toMatchObject({
+      stderr: expect.stringContaining("no usable era writer lock"),
+    });
+    expect(await readLiveBlock()).toBe(ANCHORED);
+    expect(await readdir(memoryDir)).not.toContain(".era-current");
   });
 
-  it("leaves no temp files beside MEMORY.md or live-state.json", async () => {
-    await writeMemoryMd(ANCHORED);
+  it("leaves no staged block or live-state file after publication", async () => {
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     await runMac();
-    const { readdir } = await import("node:fs/promises");
-    expect((await readdir(workspaceDir)).filter((f) => f.startsWith("MEMORY.md."))).toEqual([]);
+    expect((await readdir(memoryDir)).filter((f) => f.startsWith(".era-block."))).toEqual([]);
     expect((await readdir(memoryDir)).filter((f) => f.startsWith("live-state.json."))).toEqual([]);
   });
 
-  it("cleans up its temp files when the splice fails", async () => {
-    await writeMemoryMd(ANCHORED);
-    // awk is only used by the splice; make it fail.
-    await rm(join(macBin, "awk"));
-    await writeFile(join(macBin, "awk"), "#!/bin/sh\nexit 1\n");
-    await chmod(join(macBin, "awk"), 0o755);
-
-    await expect(runMac()).rejects.toThrow();
-    const { readdir } = await import("node:fs/promises");
-    expect((await readdir(workspaceDir)).filter((f) => f.startsWith("MEMORY.md."))).toEqual([]);
-    expect(await readMemoryMd()).toBe(ANCHORED);
+  it("cleans up its staged block when the generated file rename fails", async () => {
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
+    const fault = join(testDir, "render-rename-fault.mjs");
+    await writeFile(fault, `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const rename = fs.renameSync;
+fs.renameSync = function(from, to) {
+  if (to === ${JSON.stringify(join(memoryDir, ".brain-live.md"))}) throw new Error('render rename fault');
+  return rename(from, to);
+};
+syncBuiltinESMExports();
+`);
+    await expect(runMac({ NODE_OPTIONS: `--import=${fault}` })).rejects.toMatchObject({
+      stderr: expect.stringContaining("render rename fault"),
+    });
+    expect((await readdir(memoryDir)).filter(f => f.startsWith(".era-block."))).toEqual([]);
+    expect(await readLiveBlock()).toBe(ANCHORED);
   });
 
   it("cleans up its temp file when a live-state.json write fails", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     // Reads (jq -r) work; the --arg/--argjson writes fail.
     const realJq = await which("jq");
     await rm(join(macBin, "jq"));
@@ -961,21 +1087,22 @@ exec "${real}" "$@"
     await chmod(join(macBin, "jq"), 0o755);
 
     await expect(runMac()).rejects.toThrow();
-    const { readdir } = await import("node:fs/promises");
-    expect((await readdir(memoryDir)).filter((f) => f.startsWith("live-state.json."))).toEqual([]);
+    expect((await readdir(memoryDir)).filter((f) => f.startsWith(".era-"))).toEqual([]);
+    expect(await readLiveBlock()).toBe(ANCHORED);
   });
 
-  it("with neither flock nor perl it still rebuilds, and says it has no lock", async () => {
-    await writeMemoryMd(ANCHORED);
+  it("with neither flock nor perl it refuses publication", async () => {
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const bareBin = await makeBin("bare-bin", { flock: false, perl: false });
-    const { stderr } = await runIn(bareBin);
-    expect(stderr).toContain("no usable file lock");
-    expect(stderr).not.toContain("another instance is running");
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    await expect(runIn(bareBin)).rejects.toMatchObject({
+      stderr: expect.stringContaining("no usable era writer lock"),
+    });
+    expect(await readLiveBlock()).toBe(ANCHORED);
+    expect(await readdir(memoryDir)).not.toContain(".era-current");
   });
 
   itFlock("concurrent runs over mixed PATHs yield exactly one holder", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     const flockBin = await gatedBin("g-flock", true);
     const perlBin = await gatedBin("g-perl", false);
 
@@ -986,7 +1113,7 @@ exec "${real}" "$@"
       const out: string[] = [];
       errs.push(out);
       const child = spawn("/bin/bash", [join(toolsDir, "build-context.sh")], {
-        env: { ...process.env, PATH: i % 2 ? flockBin : perlBin },
+        env: fixtureEnv({ PATH: i % 2 ? flockBin : perlBin }),
         stdio: ["ignore", "ignore", "pipe"],
       });
       child.stderr!.on("data", (d) => out.push(String(d)));
@@ -1009,11 +1136,11 @@ exec "${real}" "$@"
     expect(results.every((r) => r.code === 0)).toBe(true);
     const skipped = results.filter((r) => r.err.includes("another instance is running"));
     expect(skipped).toHaveLength(5);
-    expect(await readMemoryMd()).not.toContain("stale live block");
+    expect(await readLiveBlock()).not.toContain("stale live block");
   });
 
   it("an unreadable mtime defaults to 0 instead of aborting the rebuild", async () => {
-    await writeMemoryMd(ANCHORED);
+    await writeFile(join(memoryDir, ".brain-live.md"), ANCHORED);
     await addReflection("2026-06-20", "A reflection about macOS");
     await addObservation("2026-06-21-09-00", "A fresh observation about macOS");
     // A stat that supports neither flavour: file_mtime fails with no output.
@@ -1022,7 +1149,7 @@ exec "${real}" "$@"
     const { stderr } = await runMac();
     expect(stderr).not.toContain("integer expression expected");
     expect(stderr).not.toContain("unbound variable");
-    const result = await readMemoryMd();
+    const result = await readLiveBlock();
     expect(result).not.toContain("stale live block");
     expect(result).toContain("A reflection about macOS");
   });

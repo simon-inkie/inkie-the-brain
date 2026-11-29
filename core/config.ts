@@ -1,6 +1,8 @@
 import { homedir } from "os";
 import { join } from "path";
 import { existsSync, readdirSync, statSync } from "fs";
+import { harnessMessageMarkerPatterns } from "./indexer/message-noise.js";
+import { DEFAULT_GEMINI_MODEL } from "./embedder/provider-config.js";
 
 const home = homedir();
 
@@ -49,7 +51,9 @@ function discoverAgents(): Agent[] {
   return out;
 }
 
-const agents = discoverAgents();
+// The workspace provider shares embedding settings with legacy config.
+const workspaceMode = !!process.env.WORKSPACE_ROOT?.trim();
+const agents = workspaceMode ? [] : discoverAgents();
 
 // Per-agent observation/reflection paths.
 const agentObservationDirs = agents
@@ -104,7 +108,7 @@ for (const a of agents) {
 // an Obsidian vault). Legacy fallback: ~/.openclaw/workspace/brain when the
 // default doesn't exist.
 const brainRoot = process.env.BRAIN_VAULT_DIR || join(home, "brain");
-const brainExists = existsSync(brainRoot);
+const brainExists = !workspaceMode && existsSync(brainRoot);
 
 const effectiveBrainRoot = brainExists
   ? brainRoot
@@ -136,7 +140,7 @@ const workspaceRoot = join(home, ".openclaw", "workspace");
 // Override with BRAIN_STATE_DIR (used by the install-test harness).
 // ---------------------------------------------------------------------------
 const stateDir = process.env.BRAIN_STATE_DIR
-  || (existsSync(join(home, "io-data"))
+  || (!workspaceMode && existsSync(join(home, "io-data"))
         ? join(home, "io-data")
         : join(home, ".the-brain", "state"));
 
@@ -207,7 +211,7 @@ export const config = {
   // Gemini model used by the default provider and by asset embedding. Other
   // providers and a Gemini model override are chosen with EMBED_PROVIDER and
   // EMBED_MODEL; see core/embedder/provider.ts.
-  embeddingModel: "gemini-embedding-2-preview",
+  embeddingModel: DEFAULT_GEMINI_MODEL,
   // Vector size for every collection. Must match the model in use. Changing it
   // needs a fresh collection, because Qdrant fixes the size at creation.
   embeddingDimensions: positiveIntFromEnv("EMBED_DIMENSIONS", 768),
@@ -278,26 +282,7 @@ export const config = {
       /^\[cron:/,
       /^Read HEARTBEAT\.md/,
       /^System: \[/,
-      // HARD BLOCK (defence in depth): harness-INJECTED markers that open a
-      // message. These are pure system noise, never real conversation, and
-      // indexing them is both useless and expensive — an unfiltered run can
-      // bleed six figures of embedding calls on notification wrappers alone.
-      // Blocked by content, regardless of which source dir they came from.
-      //
-      // All START-ANCHORED, deliberately. A marker that appears mid-prose (an
-      // observation prompt quoting a "Monitor event:" line, or an agent
-      // discussing <task-notification> in a design conversation) is legitimate
-      // content and MUST pass. An earlier unanchored version of this filter
-      // dropped thousands of genuine messages for exactly that reason.
-      //
-      // BOUNDARY: block only what the HARNESS injects, not what an agent
-      // authors. Agent-authored relay pings between agents are coordination
-      // signal, a different class, and are kept.
-      /^\s*<task-notification>/,
-      /^\s*<local-command-caveat>/,
-      /^\s*<command-name>/,
-      /^\s*<command-message>/,
-      /^\s*<system-reminder>/,
+      ...harnessMessageMarkerPatterns,
     ],
     skipToolOnlyMessages: true,
     // Env-overridable so a blue-green rebuild uses a FRESH state file (a full

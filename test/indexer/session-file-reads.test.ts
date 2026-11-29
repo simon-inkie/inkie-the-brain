@@ -34,7 +34,7 @@ import {
   closeSync,
   rmSync,
 } from "fs";
-import { readFile } from "fs/promises";
+import { readFile, rm } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { constants as bufferConstants } from "buffer";
@@ -45,7 +45,6 @@ import { atomicStateFsMock } from "./atomic-state-fs-mock.js";
 // ---------------------------------------------------------------------------
 
 const STATE_FILE = "/fake/state/message-index-state.json";
-const LEDGER_PATH = "/fake/state/no-such-embed-spend-ledger.json";
 const PROJECT_DIR = "-home-test-user-agents-alpha";
 const AGENT = "alpha";
 const SESSION_ID = "session-under-test";
@@ -252,7 +251,9 @@ async function makeHarness(filePath: string, maxEmbedsPerTick = 5000) {
 describe("reading a session transcript off disk", () => {
   beforeEach(() => {
     vi.resetModules();
-    process.env.EMBED_SPEND_LEDGER_PATH = LEDGER_PATH;
+    const ledgerDir = mkdtempSync(join(tmpdir(), "brain-legacy-spend-fixture-"));
+    fixtureDirs.push(ledgerDir);
+    process.env.EMBED_SPEND_LEDGER_PATH = join(ledgerDir, "spend.json");
     delete process.env.EMBED_DRY_RUN;
     delete process.env.GEMINI_API_KEY;
   });
@@ -272,37 +273,42 @@ describe("reading a session transcript off disk", () => {
   it(
     "a session file larger than the V8 string limit is indexed instead of crashing the indexer",
     async () => {
-      const filePath = newFixtureFile();
+      const dir = mkdtempSync(join(tmpdir(), "brain-cc-oversized-"));
+      const filePath = join(dir, `${SESSION_ID}.jsonl`);
+      try {
+        // Two real pairs, then filler until the file is over MAX_STRING_LENGTH.
+        // The filler lines are individually tiny — it is only their SUM that
+        // crosses the ceiling, which is exactly the shape of a real transcript.
+        writeLines(filePath, pairLines(0, 1));
+        const filler = `${JSON.stringify({ type: "summary", pad: "x".repeat(900) })}\n`;
+        const block = filler.repeat(10_000);
+        const target = bufferConstants.MAX_STRING_LENGTH + 1024;
+        while (statSync(filePath).size < target) appendFileSync(filePath, block);
 
-      // Two real pairs, then filler until the file is over MAX_STRING_LENGTH.
-      // The filler lines are individually tiny — it is only their SUM that
-      // crosses the ceiling, which is exactly the shape of a real transcript.
-      writeLines(filePath, pairLines(0, 1));
-      const filler = `${JSON.stringify({ type: "summary", pad: "x".repeat(900) })}\n`;
-      const block = filler.repeat(10_000);
-      const target = bufferConstants.MAX_STRING_LENGTH + 1024;
-      while (statSync(filePath).size < target) appendFileSync(filePath, block);
+        const size = statSync(filePath).size;
+        expect(
+          size,
+          "the fixture must actually cross the ceiling, or this test proves nothing"
+        ).toBeGreaterThan(bufferConstants.MAX_STRING_LENGTH);
 
-      const size = statSync(filePath).size;
-      expect(
-        size,
-        "the fixture must actually cross the ceiling, or this test proves nothing"
-      ).toBeGreaterThan(bufferConstants.MAX_STRING_LENGTH);
+        // CONTROL: the read this fix removed still fails on this exact file.
+        await expect(
+          readFile(filePath, "utf-8"),
+          "the pre-fix whole-file read must still blow up here"
+        ).rejects.toThrow(/Invalid string length/);
 
-      // CONTROL: the read this fix removed still fails on this exact file.
-      await expect(
-        readFile(filePath, "utf-8"),
-        "the pre-fix whole-file read must still blow up here"
-      ).rejects.toThrow(/Invalid string length/);
+        const h = await makeHarness(filePath);
+        const result = await h.tick(); // must not throw
 
-      const h = await makeHarness(filePath);
-      const result = await h.tick(); // must not throw
-
-      expect(result.indexed).toBe(2);
-      expect(pairsIn(h.takeEmbedded())).toEqual([0, 1]);
-      expect(h.checkpoint()!.pairsIndexed).toBe(2);
+        expect(result.indexed).toBe(2);
+        expect(pairsIn(h.takeEmbedded())).toEqual([0, 1]);
+        expect(h.checkpoint()!.pairsIndexed).toBe(2);
+      } finally {
+        // Keep the large unlink within this case's I/O budget.
+        await rm(dir, { recursive: true, force: true });
+      }
     },
-    120_000 // builds and streams ~540MB; slow by nature, not by accident
+    120_000 // creates, streams and removes ~540MB
   );
 
   // 2 -------------------------------------------------------------------

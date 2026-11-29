@@ -66,6 +66,8 @@ fi
 # BYTES (wc -c), which is >= chars, so staying under 9,500 bytes guarantees we
 # stay under the char cap with margin. The build.mjs CORE guard uses the same
 # byte measure so the two never disagree.
+set +a
+unset CORE WRAPPER ASSEMBLED OUT
 CAP=9500
 
 # Static first-action read wrapper. Read-list is the LEAN persona files as
@@ -115,12 +117,12 @@ if [ -z "$OUT" ]; then
 fi
 
 # Emit as SessionStart additionalContext JSON (json.dumps handles escaping).
-OUT="$OUT" python3 -c '
-import json, os
+printf '%s' "$OUT" | python3 -c '
+import json, sys
 print(json.dumps({
     "hookSpecificOutput": {
         "hookEventName": "SessionStart",
-        "additionalContext": os.environ["OUT"],
+        "additionalContext": sys.stdin.buffer.read().decode("utf-8", errors="replace"),
     }
 }))
 ' 2>/dev/null || emit_empty

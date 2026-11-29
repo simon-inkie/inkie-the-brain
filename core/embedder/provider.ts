@@ -1,5 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
 import { config } from "../config.js";
+import {
+  isOpenAIEmbeddingMetered, preflightTextEmbedding, providerName, type EmbedTaskType,
+} from "./provider-config.js";
+export { DEFAULT_OPENAI_BASE_URL, providerName, type EmbedTaskType } from "./provider-config.js";
 
 // ---------------------------------------------------------------------------
 // Embedding provider seam (text embeddings).
@@ -23,8 +27,6 @@ import { config } from "../config.js";
 // is not routed through this seam.
 // ---------------------------------------------------------------------------
 
-export type EmbedTaskType = "RETRIEVAL_DOCUMENT" | "RETRIEVAL_QUERY";
-
 export interface EmbeddingProvider {
   readonly name: string;
   /** True when calls cost money, so the spend gate should price them. */
@@ -32,25 +34,21 @@ export interface EmbeddingProvider {
   embed(text: string, taskType: EmbedTaskType): Promise<number[]>;
 }
 
-export const DEFAULT_OPENAI_BASE_URL = "http://localhost:11434/v1";
-
-export function providerName(env: NodeJS.ProcessEnv = process.env): string {
-  return (env.EMBED_PROVIDER || "gemini").trim().toLowerCase();
-}
-
 function geminiProvider(env: NodeJS.ProcessEnv): EmbeddingProvider {
   let ai: GoogleGenAI | null = null;
+  let boundKey: string | undefined;
   return {
     name: "gemini",
     metered: true,
     async embed(text, taskType) {
-      if (!ai) {
-        const apiKey = env.GEMINI_API_KEY;
-        if (!apiKey) throw new Error("GEMINI_API_KEY not set");
-        ai = new GoogleGenAI({ apiKey });
+      const settings = preflightTextEmbedding(env, taskType);
+      if (settings.name !== "gemini") throw new Error("Embedding backend changed after provider selection");
+      if (!ai || boundKey !== settings.apiKey) {
+        ai = new GoogleGenAI({ apiKey: settings.apiKey });
+        boundKey = settings.apiKey;
       }
       const response = await ai.models.embedContent({
-        model: env.EMBED_MODEL || config.embeddingModel,
+        model: settings.model,
         contents: text,
         config: { outputDimensionality: config.embeddingDimensions, taskType },
       });
@@ -62,32 +60,28 @@ function geminiProvider(env: NodeJS.ProcessEnv): EmbeddingProvider {
 }
 
 function openaiProvider(env: NodeJS.ProcessEnv): EmbeddingProvider {
-  const baseUrl = (env.EMBED_BASE_URL || DEFAULT_OPENAI_BASE_URL).replace(/\/+$/, "");
   return {
     name: "openai",
-    // A key means a hosted service; no key means a local server. Only the
-    // hosted case is priced, and the Gemini rate would be the wrong one, so
-    // neither is metered here. The tick kill switch still applies.
-    metered: false,
+    get metered() { return isOpenAIEmbeddingMetered(env); },
     async embed(text, taskType) {
-      const model = env.EMBED_MODEL;
-      if (!model) throw new Error("EMBED_MODEL not set (required when EMBED_PROVIDER=openai)");
-      const prefix =
-        (taskType === "RETRIEVAL_QUERY" ? env.EMBED_QUERY_PREFIX : env.EMBED_DOCUMENT_PREFIX) ?? "";
-      const body: Record<string, unknown> = { model, input: prefix + text };
-      if (env.EMBED_SEND_DIMENSIONS === "true") body.dimensions = config.embeddingDimensions;
+      const settings = preflightTextEmbedding(env, taskType);
+      if (settings.name !== "openai") throw new Error("Embedding backend changed after provider selection");
+      const body: Record<string, unknown> = { model: settings.model, input: settings.prefix + text };
+      if (settings.sendDimensions) body.dimensions = config.embeddingDimensions;
       const headers: Record<string, string> = { "content-type": "application/json" };
-      if (env.EMBED_API_KEY) headers.authorization = `Bearer ${env.EMBED_API_KEY}`;
+      if (settings.apiKey) headers.authorization = `Bearer ${settings.apiKey}`;
 
-      const res = await fetch(`${baseUrl}/embeddings`, {
+      const res = await fetch(settings.url, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
+        // A redirect could send an unmetered loopback request to a metered endpoint.
+        redirect: settings.metered ? "follow" : "error",
       });
       if (!res.ok) {
         // Status code stays in the message: the retry classifier matches on it.
-        const detail = (await res.text().catch(() => "")).slice(0, 200);
-        throw new Error(`embedding request failed: HTTP ${res.status} ${detail}`);
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`embedding request failed: HTTP ${res.status}`);
       }
       const json = (await res.json()) as { data?: { embedding?: number[] }[] };
       const values = json.data?.[0]?.embedding;
@@ -110,7 +104,7 @@ export function createProvider(env: NodeJS.ProcessEnv = process.env): EmbeddingP
     case "openai":
       return openaiProvider(env);
     default:
-      throw new Error(`unknown EMBED_PROVIDER "${name}" (expected gemini or openai)`);
+      throw new Error("unknown EMBED_PROVIDER (expected gemini or openai)");
   }
 }
 

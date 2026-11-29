@@ -77,6 +77,9 @@ if [ -z "$BUILD_CONTEXT" ]; then
   emit_empty
 fi
 
+set +a
+unset OBS OBS_TRUNC
+
 # --cached is a pure read (no splice / era rebuild / live-state write); it emits
 # the three-zone block without the wall-clock stamp.
 OBS="$(MEMORY_DIR="$MEMORY_DIR" bash "$BUILD_CONTEXT" --cached 2>/dev/null)"
@@ -129,12 +132,12 @@ fi
 
 echo "  -> emitted obs ($(printf '%s' "$OBS" | wc -c) bytes)" >> "$LOG" 2>/dev/null
 
-OBS="$OBS" python3 -c '
-import json, os
+printf '%s' "$OBS" | python3 -c '
+import json, sys
 print(json.dumps({
     "hookSpecificOutput": {
         "hookEventName": "SessionStart",
-        "additionalContext": os.environ["OBS"],
+        "additionalContext": sys.stdin.buffer.read().decode("utf-8", errors="replace"),
     }
 }))
 ' 2>/dev/null || emit_empty

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { appendFile, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
@@ -48,14 +48,15 @@ describe("agy PreInvocation hook", () => {
     expect(msg).not.toContain("IO_LIVE_START");
   });
 
-  it("is a pure read: no MEMORY.md splice", async () => {
+  it("emits context without publishing a generated file or changing authored memory", async () => {
     const memoryMd = join(env.siloDir, "MEMORY.md");
-    const memoryBefore = await readFile(memoryMd, "utf-8");
+    const memoryBefore = await readFile(memoryMd);
 
     const event = await eventFromFixture("pre-invocation-event.json", env);
     runHook("pre-invocation.sh", event, env);
 
-    expect(await readFile(memoryMd, "utf-8")).toBe(memoryBefore);
+    expect(await readFile(memoryMd)).toEqual(memoryBefore);
+    await expect(readFile(join(env.memoryDir, ".brain-live.md"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("caches per turn and re-renders when a new user turn lands", async () => {
@@ -101,6 +102,34 @@ describe("agy PreInvocation hook", () => {
   it("fails open on malformed stdin", async () => {
     const out = parseEnvelope(runHook("pre-invocation.sh", "this is not json", env));
     expect(out).toEqual({ injectSteps: [] });
+  });
+
+  it("tightens an old cache directory and atomically replaces its public-mode entry", async () => {
+    const cache = join(env.memoryDir, "inject-cache");
+    const entry = join(cache, "fixture-conv-1.json");
+    await mkdir(cache);
+    await chmod(cache, 0o755);
+    await writeFile(entry, JSON.stringify({ turnKey: 1, envelope: { injectSteps: [{ ephemeralMessage: "old cache" }] } }));
+    await chmod(entry, 0o644);
+    const event = await eventFromFixture("pre-invocation-event.json", env);
+    const out = parseEnvelope(runHook("pre-invocation.sh", event, env));
+    expect(out.injectSteps[0].ephemeralMessage).toContain("Fixture reflection content");
+    expect((await stat(cache)).mode & 0o777).toBe(0o700);
+    expect((await stat(entry)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await readFile(entry, "utf8")).envelope).toEqual(out);
+  });
+
+  it("renders without following a cache directory symlink", async () => {
+    const outside = join(env.testDir, "outside-cache");
+    await mkdir(outside, { mode: 0o700 });
+    const entry = join(outside, "fixture-conv-1.json");
+    const decoy = JSON.stringify({ turnKey: 1, envelope: { injectSteps: [{ ephemeralMessage: "wrong silo" }] } });
+    await writeFile(entry, decoy, { mode: 0o600 });
+    await symlink(outside, join(env.memoryDir, "inject-cache"), "dir");
+    const event = await eventFromFixture("pre-invocation-event.json", env);
+    const out = parseEnvelope(runHook("pre-invocation.sh", event, env));
+    expect(out.injectSteps[0].ephemeralMessage).toContain("Fixture reflection content");
+    expect(await readFile(entry, "utf8")).toBe(decoy);
   });
 
   it("fails open when the silo is broken (missing live-state.json)", async () => {

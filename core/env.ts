@@ -1,6 +1,5 @@
 import { readFileSync } from "fs";
-import { resolve } from "path";
-import { homedir } from "os";
+import { brainEnvFiles } from "./env-files.js";
 
 // Best-effort env-file load. Always attempt (fills gaps for any var not
 // already in process.env). Hook handlers running under a gateway only get the
@@ -16,12 +15,7 @@ import { homedir } from "os";
 //                          predates the ~/.the-brain/ layout keeps working
 //                          without a migration. Same treatment as the indexer
 //                          state dir in core/config.ts.
-for (const envPath of [
-  process.env.BRAIN_ENV_FILE,
-  resolve(homedir(), ".the-brain", ".env"),
-  resolve(homedir(), "io-data", ".env"),
-]) {
-  if (!envPath) continue;
+for (const envPath of brainEnvFiles(process.env, false)) {
   try {
     const content = readFileSync(envPath, "utf-8");
     for (const line of content.split("\n")) {

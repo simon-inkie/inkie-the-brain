@@ -1,19 +1,15 @@
 #!/bin/bash
-# build-context.sh - Rebuild MEMORY.md's IO_LIVE block as a bounded three-zone view.
+# build-context.sh - Publish a generated legacy memory block as a bounded three-zone view.
 #
 # Three zones, oldest → newest, top → bottom:
 #   1. Era Summary       - fused narrative of reflections older than the hot zone
 #                          (compressed by compress-era.sh at level 0-3 under
-#                          budget pressure). Stored in memory/era-summary.md.
+#                          budget pressure). Selected by memory/.era-current.
 #   2. Recent Reflections - last K reflections verbatim. K = hotReflectionCount.
 #   3. Unprocessed Observations - bullets from observation files newer than
 #                          the latest reflection's mtime.
 #
-# This script's only modification to MEMORY.md is the replacement of bytes
-# between <!-- IO_LIVE_START --> and <!-- IO_LIVE_END --> markers. Everything
-# outside the markers is owned by other writers (e.g. OpenClaw gateway) and
-# is preserved byte-for-byte. This is a permanent runtime concurrency contract,
-# not a one-shot dev guarantee.
+# The authored MEMORY.md is independent. This script publishes memory/.brain-live.md.
 #
 # Atomic against concurrent invocations of itself via an flock(2) lock on
 # memory/.live-block.lock (taken with flock(1) or perl; see the lock block).
@@ -22,17 +18,18 @@
 
 set -euo pipefail
 export LC_ALL=C.UTF-8
+set +a
+unset ERA_SNAPSHOT BLOCK block obs_block obs_body obs_entry obs_trunc full gist_content
 
 # --- --emit mode (used by the agy adapter) ---
 # With --emit the assembled three-zone block is printed to stdout and the
-# script exits. Pure read of the memory state: no MEMORY.md splice, no era
+# script exits. Pure read of the memory state: no generated block publication, no era
 # rebuild, no live-state writes. PreInvocation fires per MODEL CALL, so any
 # mutation here would run many times a turn; era/budget maintenance stays with
-# the splice path (observe.sh / reflect.sh). Default behaviour with the flag
-# absent is byte-for-byte unchanged.
+# the publication path (observe.sh / reflect.sh).
 #
 # --- --cached mode (observation cache-split) ---
-# --cached is --emit (pure read, no splice / no era rebuild / no live-state
+# --cached is --emit (pure read, no publication / no era rebuild / no live-state
 # write) PLUS one suppression that makes the block belong in the CACHED
 # SessionStart prefix rather than the per-turn fresh zone: no "Current time:"
 # wall-clock stamp, because NOW, the per-turn dynamic line, is the single
@@ -62,64 +59,43 @@ source "$SCRIPT_DIR/_log.sh" 2>/dev/null || true
 export BRAIN_COMPONENT="build-context.sh"
 
 MEMORY_DIR="${MEMORY_DIR:-$(dirname "$SCRIPT_DIR")}"
-WORKSPACE_DIR="${WORKSPACE_DIR:-$(dirname "$MEMORY_DIR")}"
+source "$SCRIPT_DIR/_era-state.sh"
 
 log info "enter" "{\"memoryDir\":\"$MEMORY_DIR\"}"
 OBS_DIR="$MEMORY_DIR/observations"
 REF_DIR="$MEMORY_DIR/reflections"
-ERA_FILE="$MEMORY_DIR/era-summary.md"
-LIVE_STATE_FILE="$MEMORY_DIR/live-state.json"
-MEMORY_FILE="$WORKSPACE_DIR/MEMORY.md"
-LOCK_FILE="$MEMORY_DIR/.live-block.lock"
 COMPRESS_ERA="$SCRIPT_DIR/compress-era.sh"
+run_compressor() {
+    "$COMPRESS_ERA" "$@"
+}
 
 ANCHOR_START="<!-- IO_LIVE_START -->"
 ANCHOR_END="<!-- IO_LIVE_END -->"
 
-# --- Single-instance lock (skipped in --emit mode: pure read, no contention) ---
-#
-# One protocol on every host: an advisory flock(2) lock on the open file
-# description behind fd 9 (memory/.live-block.lock). The kernel releases it
-# when the last process holding that descriptor exits, so there is no pid
-# file, no stale-lock reclaim and nothing a live owner can lose. The lock is
-# taken with flock(1) when the PATH has it, otherwise with perl (shipped with
-# stock macOS); both call flock(2) on the same fd, so a run that found one tool
-# and a run that found the other exclude each other. If neither tool is
-# available, or flock itself fails for a reason other than contention, the run
-# proceeds WITHOUT a lock and says so on stderr (skipping would be the silent
-# no-op this fixes). Unlocked, only the MEMORY.md splice is atomic: the temp
-# file is created next to its target so mv is a rename, but concurrent runs can
-# still race on live-state.json (read-modify-write) and era-summary.md.
-# Exit status of an acquire attempt: 0 = acquired, 1 = held by another run,
-# anything else = lock tooling unavailable or failed (perl: 3 = flock error).
-
-acquire_lock() {
-    local rc=0
-    if command -v flock >/dev/null 2>&1; then
-        flock -n 9 || rc=$?
-    elif command -v perl >/dev/null 2>&1; then
-        perl -e 'use Fcntl qw(:flock); open(my $fh, "<&=", 9) or exit 2;
-                 exit(flock($fh, LOCK_EX | LOCK_NB) ? 0 : ($!{EWOULDBLOCK} ? 1 : 3))' || rc=$?
-    else
-        rc=127
-    fi
-    return "$rc"
-}
-
+# Read-only callers capture one generation without acquiring the writer lock.
 if [ "$EMIT_MODE" != "true" ]; then
-    if { exec 9>"$LOCK_FILE"; } 2>/dev/null; then
-        lock_rc=0
-        acquire_lock || lock_rc=$?
-        if [ "$lock_rc" -eq 1 ]; then
-            echo "build-context.sh: another instance is running, skipping" >&2
-            exit 0
-        elif [ "$lock_rc" -ne 0 ]; then
-            echo "build-context.sh: no usable file lock (flock or perl), continuing without one" >&2
-        fi
-    else
-        echo "build-context.sh: cannot open $LOCK_FILE, continuing without a lock" >&2
+    lock_rc=0
+    era_lock || lock_rc=$?
+    if [ "$lock_rc" -eq 1 ]; then
+        echo "build-context.sh: another instance is running, skipping" >&2
+        exit 0
+    elif [ "$lock_rc" -ne 0 ]; then
+        echo "build-context.sh: no usable era writer lock" >&2
+        exit 1
     fi
+    era_selected="$(era_run selected)"
+    ERA_FILE="$era_selected/era-summary.md"
+    LIVE_STATE_FILE="$era_selected/live-state.json"
+else
+    ERA_SNAPSHOT="$(era_run snapshot)"
 fi
+BLOCK_PENDING=
+ABSORB_DIR=
+
+cleanup() {
+    if [ -n "$BLOCK_PENDING" ]; then rm -f -- "$BLOCK_PENDING" || true; fi
+    era_discard
+}
 
 # Detect the stat flavour once. GNU stat takes -c %Y; BSD stat takes -f %m.
 # Probing per call would be unsafe: on GNU stat -f means filesystem status and
@@ -142,44 +118,33 @@ mtime_of() {
     echo "$mt"
 }
 
-# --- Sanity checks (--emit needs no MEMORY.md: it never splices) ---
-
 if [ "$EMIT_MODE" != "true" ]; then
-    if [ ! -f "$MEMORY_FILE" ]; then
-        echo "Error: MEMORY.md not found at $MEMORY_FILE" >&2
-        exit 1
-    fi
-
-    if ! grep -qF "$ANCHOR_START" "$MEMORY_FILE" || ! grep -qF "$ANCHOR_END" "$MEMORY_FILE"; then
-        echo "Error: MEMORY.md is missing IO_LIVE_START/IO_LIVE_END anchors. Run the one-time anchor migration first." >&2
-        exit 1
-    fi
-fi
-
-if [ ! -f "$LIVE_STATE_FILE" ]; then
-    echo "Error: live-state.json not found at $LIVE_STATE_FILE" >&2
-    exit 1
+    trap cleanup EXIT
+    era_begin "$era_selected"
+    ERA_FILE="$ERA_STAGE/era-summary.md"
+    LIVE_STATE_FILE="$ERA_STAGE/live-state.json"
+    ERA_COVERED="$(jq -c '
+        .eraCoveredReflections |
+        if . == null or (type == "array" and all(.[]; type == "string")) then .
+        else error("invalid exact era coverage") end' "$LIVE_STATE_FILE")"
 fi
 
 # --- Read live-state.json ---
 
 read_state() {
-    jq -r ".$1" "$LIVE_STATE_FILE"
+    if [ "$EMIT_MODE" = "true" ]; then
+        jq -r ".state.$1" <<< "$ERA_SNAPSHOT"
+    else
+        jq -r ".$1" "$LIVE_STATE_FILE"
+    fi
 }
 
-write_state() {
-    local key="$1"
-    local value="$2"
-    local is_string="${3:-false}"
-    local tmp
-    tmp="$(mktemp "$LIVE_STATE_FILE.XXXXXX")" # same directory, so mv is a rename
-    # A failed write or rename must not leave the temp file beside the state.
-    if [ "$is_string" = "true" ]; then
-        jq --arg v "$value" ".$key = \$v" "$LIVE_STATE_FILE" > "$tmp" || { rm -f "$tmp"; return 1; }
-    else
-        jq --argjson v "$value" ".$key = \$v" "$LIVE_STATE_FILE" > "$tmp" || { rm -f "$tmp"; return 1; }
+read_summary() {
+    if [ "$EMIT_MODE" = "true" ]; then
+        jq -r '.summary' <<< "$ERA_SNAPSHOT"
+    elif [ -s "$ERA_FILE" ]; then
+        cat "$ERA_FILE"
     fi
-    mv "$tmp" "$LIVE_STATE_FILE" || { rm -f "$tmp"; return 1; }
 }
 
 HOT_K=$(read_state hotReflectionCount)
@@ -188,14 +153,42 @@ SOFT_BUDGET=$(read_state softBudgetChars)
 HARD_BUDGET=$(read_state hardBudgetChars)
 MIN_HOT=$(read_state minHotReflectionCount)
 MAX_LEVEL=$(read_state maxEraCompressionLevel)
-ERA_COVERAGE=$(read_state eraCoverageThroughReflectionDate)
+
+reflection_names() {
+    local file
+    for file in "$@"; do printf '%s\0' "${file##*/}"; done |
+        jq -Rsc 'split("\u0000") | map(select(length > 0))'
+}
+
+rebuild_era() {
+    local level="$1" mode="$2" reflection included
+    shift 2
+    [ "$#" -gt 0 ] || return 0
+    ABSORB_DIR="$(mktemp -d "$ERA_STAGE/inputs.XXXXXXXX")" || return
+    for reflection in "$@"; do
+        ln -s "$reflection" "$ABSORB_DIR/${reflection##*/}" || return
+    done
+    included="$(reflection_names "$@")" || return
+    printf '%s\n' "$included" > "$ABSORB_DIR/.expected-reflections.json" || return
+    run_compressor "$level" "$ABSORB_DIR" --stage-output "$ERA_STAGE" ${mode:+"$mode"} || return
+    [ -s "$ERA_FILE" ] && [ -s "$ERA_STAGE/era-summary.meta.json" ] || return 1
+    if [ "$mode" = "--fresh" ]; then
+        ERA_COVERED="$included"
+    else
+        ERA_COVERED="$(jq -cn --argjson old "$ERA_COVERED" --argjson included "$included" '
+            (($old // []) + $included) | unique')" || return
+    fi
+    rm -rf -- "$ABSORB_DIR" || return
+    ABSORB_DIR=
+}
+
 
 # --- Gather reflections ---
 
 REFLECTIONS=()
-while IFS= read -r f; do
-    REFLECTIONS+=("$f")
-done < <(find "$REF_DIR" -maxdepth 1 -type f -name '*.md' 2>/dev/null | sort)
+for reflection in "$REF_DIR"/*.md; do
+    if [ -f "$reflection" ] && [ ! -L "$reflection" ]; then REFLECTIONS+=("$reflection"); fi
+done
 
 REFL_COUNT=${#REFLECTIONS[@]}
 
@@ -213,73 +206,26 @@ fi
 ELDER_COUNT=${#ELDER[@]}
 HOT_COUNT=${#HOT[@]}
 
-# --- Decide whether to (re)build the era summary ---
-#
-# Lazy path: a new reflection has aged out of the hot zone, i.e. ELDER's last
-# entry is newer than what era-summary currently covers. Run compress-era.sh
-# at the current level to fold the new ELDER tail into the existing era summary.
-#
-# First-run path: era-summary.md is empty, ELDER is non-empty, build from
-# scratch at level 0.
-
-ERA_NEEDS_REBUILD=false
-ERA_REBUILD_REASON=""
-
-if [ "$ELDER_COUNT" -gt 0 ]; then
-    LATEST_ELDER_FILE="${ELDER[$((ELDER_COUNT - 1))]}"
-    LATEST_ELDER_BASENAME="$(basename "$LATEST_ELDER_FILE" .md)"
-    LATEST_ELDER_DATE="${LATEST_ELDER_BASENAME:0:10}"
-
-    if [ ! -s "$ERA_FILE" ]; then
-        ERA_NEEDS_REBUILD=true
-        ERA_REBUILD_REASON="era-summary.md is empty and there are $ELDER_COUNT elder reflections to absorb"
-    elif [ "$ERA_COVERAGE" = "null" ] || [ -z "$ERA_COVERAGE" ]; then
-        ERA_NEEDS_REBUILD=true
-        ERA_REBUILD_REASON="era coverage is unknown"
-    elif [[ "$LATEST_ELDER_DATE" > "$ERA_COVERAGE" ]]; then
-        ERA_NEEDS_REBUILD=true
-        ERA_REBUILD_REASON="latest elder reflection ($LATEST_ELDER_DATE) is newer than era coverage ($ERA_COVERAGE)"
-    fi
-fi
-
-# Era rebuild writes era-summary.md + live-state.json - skipped in --emit
-# mode (pure read; the splice path keeps the era fresh).
-if [ "$ERA_NEEDS_REBUILD" = "true" ] && [ "$EMIT_MODE" != "true" ]; then
-    echo "🗜️  Rebuilding era summary: $ERA_REBUILD_REASON" >&2
-
-    # On first build / coverage-unknown, absorb ALL elders into the era.
-    # On lazy update, only absorb the newly-aged-out reflections (those with
-    # date > current coverage). Either way the existing era-summary.md is
-    # passed as the "current" via compress-era.sh.
+# --- Fold elders missing from exact coverage ---
+if [ "$EMIT_MODE" != "true" ] && [ "$ELDER_COUNT" -gt 0 ]; then
     NEW_ABSORB=()
-    if [ -z "$ERA_COVERAGE" ] || [ "$ERA_COVERAGE" = "null" ] || [ ! -s "$ERA_FILE" ]; then
-        NEW_ABSORB=(${ELDER[@]+"${ELDER[@]}"})
+    if [ "$ERA_COVERED" = "null" ] || [ ! -s "$ERA_FILE" ]; then
+        NEW_ABSORB=("${ELDER[@]}")
+        MODE=--fresh
     else
-        for f in ${ELDER[@]+"${ELDER[@]}"}; do
-            BN="$(basename "$f" .md)"
-            DT="${BN:0:10}"
-            if [[ "$DT" > "$ERA_COVERAGE" ]]; then
-                NEW_ABSORB+=("$f")
-            fi
-        done
+        ELDER_NAMES="$(reflection_names "${ELDER[@]}")"
+        UNCOVERED="$(jq -cn --argjson names "$ELDER_NAMES" --argjson covered "$ERA_COVERED" '$names - $covered')"
+        while IFS= read -r -d '' name; do
+            NEW_ABSORB+=("$REF_DIR/$name")
+        done < <(jq -j '.[] | . + "\u0000"' <<< "$UNCOVERED")
+        MODE=
     fi
-
-    if [ ${#NEW_ABSORB[@]} -gt 0 ]; then
-        # Pass the list as a temp directory of symlinks so compress-era.sh sees
-        # exactly the files we want absorbed (not the entire reflections dir).
-        ABSORB_DIR="$(mktemp -d)"
-        for f in "${NEW_ABSORB[@]}"; do
-            ln -s "$f" "$ABSORB_DIR/$(basename "$f")"
-        done
-
-        if "$COMPRESS_ERA" "$ERA_LEVEL" "$ABSORB_DIR"; then
-            ERA_COVERAGE="$LATEST_ELDER_DATE"
-            write_state eraCoverageThroughReflectionDate "$ERA_COVERAGE" true
-        else
-            echo "Warning: compress-era.sh failed; using stale era-summary.md" >&2
+    if [ "${#NEW_ABSORB[@]}" -gt 0 ]; then
+        echo "🗜️  Rebuilding era summary from ${#NEW_ABSORB[@]} elder reflection(s)" >&2
+        if ! rebuild_era "$ERA_LEVEL" "$MODE" "${NEW_ABSORB[@]}"; then
+            echo "Error: initial or incremental era rebuild failed" >&2
+            exit 1
         fi
-
-        rm -rf "$ABSORB_DIR"
     fi
 fi
 
@@ -344,7 +290,7 @@ assemble_block() {
     block+="$ANCHOR_START"$'\n'
     block+="## 🧠 Live Observation Context"$'\n'
     block+=$'\n'
-    block+="> Auto-generated by build-context.sh. Do not hand-edit this section. Edits are clobbered on the next observation. Edit memory/reflections/*.md or memory/era-summary.md instead."$'\n'
+    block+="> Auto-generated by build-context.sh. Do not hand-edit this section. Edits are clobbered on the next observation. Edit the source reflections under memory/reflections instead."$'\n'
     if [ "$CACHED_MODE" != "true" ]; then
         block+="> **Current time: $(date +"%A %Y-%m-%d %H:%M %Z") ($(date -u +"%H:%M UTC"))**. Treat dates in reflections below as historical unless they match this. (Live NOW above is fresher; trust it when in doubt.)"$'\n'
     fi
@@ -355,8 +301,10 @@ assemble_block() {
     block+="### Era Summary (compressed, level ${ERA_LEVEL})"$'\n'
     block+="<!-- Covers reflections older than the hot zone. Regenerated by compress-era.sh. -->"$'\n'
     block+=$'\n'
-    if [ -s "$ERA_FILE" ]; then
-        block+="$(cat "$ERA_FILE")"$'\n'
+    local summary
+    summary="$(read_summary)"
+    if [ -n "$summary" ]; then
+        block+="$summary"$'\n'
     elif [ "$ELDER_COUNT" -eq 0 ]; then
         block+="_No elder reflections yet; all reflections are in the hot zone below._"$'\n'
     else
@@ -611,20 +559,13 @@ while true; do
     fi
 
     if [ "$ERA_LEVEL" -lt "$MAX_LEVEL" ]; then
-        ERA_LEVEL=$((ERA_LEVEL + 1))
-        echo "💥 Block ${BLOCK_INNER_CHARS} > soft ${SOFT_BUDGET}; escalating era compression to level $ERA_LEVEL" >&2
-        write_state eraCompressionLevel "$ERA_LEVEL"
-        # Regenerate era at higher level using ALL elders
-        if [ "$ELDER_COUNT" -gt 0 ]; then
-            ABSORB_DIR="$(mktemp -d)"
-            for f in ${ELDER[@]+"${ELDER[@]}"}; do
-                ln -s "$f" "$ABSORB_DIR/$(basename "$f")"
-            done
-            # Wipe era so compress-era treats this as a fresh build at the new level
-            : > "$ERA_FILE"
-            "$COMPRESS_ERA" "$ERA_LEVEL" "$ABSORB_DIR" || echo "Warning: compress-era.sh failed during escalation" >&2
-            rm -rf "$ABSORB_DIR"
+        next_level=$((ERA_LEVEL + 1))
+        echo "💥 Block ${BLOCK_INNER_CHARS} > soft ${SOFT_BUDGET}; escalating era compression to level $next_level" >&2
+        if ! rebuild_era "$next_level" --fresh "${ELDER[@]}"; then
+            echo "Error: era rebuild failed during escalation" >&2
+            exit 1
         fi
+        ERA_LEVEL="$next_level"
         BLOCK="$(assemble_block)"
         BLOCK_INNER_CHARS=$(( ${#BLOCK} - ${#ANCHOR_START} - ${#ANCHOR_END} - 1 ))
         continue
@@ -632,28 +573,18 @@ while true; do
 
     # At max level - only escalate further by reducing hot zone
     if [ "$BLOCK_INNER_CHARS" -gt "$HARD_BUDGET" ] && [ "$HOT_K" -gt "$MIN_HOT" ]; then
-        HOT_K=$((HOT_K - 1))
-        echo "💥 Block ${BLOCK_INNER_CHARS} > hard ${HARD_BUDGET}; reducing hot K to $HOT_K" >&2
-        write_state hotReflectionCount "$HOT_K"
-        # Re-slice
-        if [ "$REFL_COUNT" -le "$HOT_K" ]; then
-            ELDER=()
-            HOT=(${REFLECTIONS[@]+"${REFLECTIONS[@]}"})
-        else
-            ELDER_COUNT=$((REFL_COUNT - HOT_K))
-            ELDER=("${REFLECTIONS[@]:0:ELDER_COUNT}")
-            HOT=("${REFLECTIONS[@]:ELDER_COUNT}")
+        next_hot=$((HOT_K - 1))
+        echo "💥 Block ${BLOCK_INNER_CHARS} > hard ${HARD_BUDGET}; reducing hot K to $next_hot" >&2
+        next_elder=$(( REFL_COUNT > next_hot ? REFL_COUNT - next_hot : 0 ))
+        if ! rebuild_era "$ERA_LEVEL" --fresh "${REFLECTIONS[@]:0:next_elder}"; then
+            echo "Error: era rebuild failed during hot decrement" >&2
+            exit 1
         fi
+        HOT_K="$next_hot"
+        ELDER=("${REFLECTIONS[@]:0:next_elder}")
+        HOT=("${REFLECTIONS[@]:next_elder}")
         ELDER_COUNT=${#ELDER[@]}
         HOT_COUNT=${#HOT[@]}
-        # Rebuild era at max level absorbing the new (larger) elder set
-        ABSORB_DIR="$(mktemp -d)"
-        for f in ${ELDER[@]+"${ELDER[@]}"}; do
-            ln -s "$f" "$ABSORB_DIR/$(basename "$f")"
-        done
-        : > "$ERA_FILE"
-        "$COMPRESS_ERA" "$ERA_LEVEL" "$ABSORB_DIR" || echo "Warning: compress-era.sh failed during hot decrement" >&2
-        rm -rf "$ABSORB_DIR"
         BLOCK="$(assemble_block)"
         BLOCK_INNER_CHARS=$(( ${#BLOCK} - ${#ANCHOR_START} - ${#ANCHOR_END} - 1 ))
         continue
@@ -663,53 +594,24 @@ while true; do
     break
 done
 
-# --- Splice the block into MEMORY.md between the anchors (atomic write) ---
+# Prepare the generated block independently of the authored projection.
+BLOCK_PENDING="$(mktemp "$MEMORY_DIR/.era-block.XXXXXXXX")"
+printf '%s\n' "$BLOCK" > "$BLOCK_PENDING"
 
-splice_into_memory() {
-    local memory_file="$1"
-    local block="$2"
-    local tmp block_file
-    tmp="$(mktemp "$memory_file.XXXXXX")" # same directory, so mv is a rename
-    block_file="$(mktemp)"
-    printf '%s\n' "$block" > "$block_file"
+# Publish state first, then replace the generated projection.
+LAST_REBUILD="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+jq --argjson level "$ERA_LEVEL" --argjson hot "$HOT_K" --argjson covered "$ERA_COVERED" \
+    --argjson chars "$BLOCK_INNER_CHARS" --arg rebuilt "$LAST_REBUILD" \
+    '.eraCompressionLevel=$level | .hotReflectionCount=$hot |
+     .eraCoveredReflections=$covered |
+     .eraCoverageThroughReflectionDate=(if $covered == null then .eraCoverageThroughReflectionDate
+        else ($covered | map(select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}")) | .[:10]) | max) end) |
+     .lastBlockCharCount=$chars | .lastRebuildAt=$rebuilt' \
+    "$LIVE_STATE_FILE" > "$LIVE_STATE_FILE.pending"
+mv "$LIVE_STATE_FILE.pending" "$LIVE_STATE_FILE"
+era_run publish "${ERA_STAGE##*/}" "${BLOCK_PENDING##*/}"
+era_run render "${BLOCK_PENDING##*/}"
 
-    # Use awk with the block read from a file via getline so we avoid -v's
-    # backslash-escape interpretation of arbitrary block content.
-    awk -v block_file="$block_file" -v start="$ANCHOR_START" -v end="$ANCHOR_END" '
-        BEGIN {
-            block = ""
-            while ((getline line < block_file) > 0) {
-                block = block (block == "" ? "" : "\n") line
-            }
-            close(block_file)
-            in_block = 0
-            printed = 0
-        }
-        {
-            if ($0 == start) {
-                if (!printed) { print block; printed = 1 }
-                in_block = 1
-                next
-            }
-            if ($0 == end) {
-                in_block = 0
-                next
-            }
-            if (!in_block) { print }
-        }
-    ' "$memory_file" > "$tmp" || { rm -f "$tmp" "$block_file"; return 1; }
-
-    mv "$tmp" "$memory_file" || { rm -f "$tmp" "$block_file"; return 1; }
-    rm -f "$block_file"
-}
-
-splice_into_memory "$MEMORY_FILE" "$BLOCK"
-
-# --- Update live-state.json with final metrics ---
-
-write_state lastBlockCharCount "$BLOCK_INNER_CHARS"
-write_state lastRebuildAt "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" true
-
-echo "✅ MEMORY.md live block rebuilt: ${BLOCK_INNER_CHARS} chars · era level=${ERA_LEVEL} · hot=${HOT_COUNT}/${HOT_K} · unprocessed=${UNPROCESSED_COUNT}" >&2
+echo "✅ Generated live block rebuilt: ${BLOCK_INNER_CHARS} chars · era level=${ERA_LEVEL} · hot=${HOT_COUNT}/${HOT_K} · unprocessed=${UNPROCESSED_COUNT}" >&2
 log info "block-rebuilt" "{\"chars\":${BLOCK_INNER_CHARS},\"eraLevel\":${ERA_LEVEL},\"hot\":${HOT_COUNT},\"hotK\":${HOT_K},\"elders\":${ELDER_COUNT},\"unprocessed\":${UNPROCESSED_COUNT}}"
 log info "exit" "{\"status\":\"ok\"}"

@@ -81,7 +81,7 @@ Reflections age into an era summary. That summary is capped (`ERA_SUMMARY_MAX_BY
 Manual path. See [`QUICKSTART.md`](./QUICKSTART.md) for the five-minute walkthrough with troubleshooting.
 
 ```bash
-# 1. Prerequisites: Node 22+, pnpm, Docker
+# 1. Prerequisites: Node 22.13+, pnpm, Docker
 docker run -d --name qdrant -p 6333:6333 -p 6334:6334 qdrant/qdrant
 
 # 2. Clone + build
@@ -245,12 +245,14 @@ The brain reads `~/.the-brain/.env` at startup, because hooks run in a sandboxed
 | `BRAIN_LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` for `~/.the-brain/logs/hook-activity.jsonl`. |
 | `BRAIN_DEBUG` | unset | `1` makes the Claude Code hook handlers print their decision to stderr. |
 | `BRAIN_OBS_VIA_SESSIONSTART` | unset | `1` moves the observation block from the per-turn hook to the cached `SessionStart` prefix. |
-| `EMBED_DRY_RUN` | `false` | `true` returns zero-vectors, makes no embedding calls (so needs no key) and skips Qdrant mutations. Use it to watch indexer behaviour without spending. Index and search commands still need a reachable Qdrant. |
-| `MAX_EMBEDS_PER_TICK` | `5000` | Hard kill switch, shared across text, image, PDF and audio paths. Exceeding it halts the tick loudly instead of bleeding cost quietly. |
+| `EMBED_DRY_RUN` | `false` | `true` returns zero-vectors, makes no embedding calls (so needs no key) and skips Qdrant mutations. Legacy indexing, cross-linking and the watcher skip their work. Legacy search and stats can read existing collections, and the SDK can make a read-only compatibility request. |
+| `MAX_EMBEDS_PER_TICK` | `5000` | Maximum embedding units per tick across text, image, PDF and audio. A hosted text batch that would exceed the limit is rejected before dispatch. A smaller batch can still use the remaining units. |
+| `OPENCLAW_MAX_EMBEDS_PER_DAY` | `MAX_EMBEDS_PER_TICK` | Maximum application-level hosted embedding attempts across OpenClaw messages and processes for the UTC day. Counts retries and excludes redirects followed by the transport. |
 | `EMBED_DAILY_BUDGET_USD` | `5` | Soft daily threshold in USD. Crossing it warns once per process per day; it does not halt. |
 | `EMBED_DAILY_HARD_CAP_USD` | `20` | Hard daily threshold in USD. Crossing it halts the tick. |
 | `EMBED_SPEND_LEDGER_PATH` | `~/.the-brain/logs/embed-spend-ledger.json` | The rolling spend ledger, in UTC day buckets, pruned at 30 days. |
 | `GEMINI_EMBED_USD_PER_1K_TOKENS` | `0.00019` | Cost rate the ledger prices against. Override if pricing changes. |
+| `OPENAI_EMBED_USD_PER_1K_TOKENS` | `0.001` | Positive estimated rate for metered OpenAI-compatible legacy text requests. Set it for your endpoint. |
 | `EMBED_MAX_RETRIES` | `6` | Retries with exponential backoff on 429 and transient 5xx. |
 | `BRAIN_MESSAGES_COLLECTION` | `io-messages` | Build a transcript re-index into a fresh collection. |
 | `BRAIN_MESSAGE_INDEX_STATE` | under the state dir | Fresh state file for that rebuild, so it is a clean index rather than a delta. |
@@ -280,11 +282,13 @@ EMBED_DOCUMENT_PREFIX=search_document:
 
 (after `ollama pull nomic-embed-text`).
 
+Legacy text embedding to an unkeyed loopback endpoint needs no spend ledger. Requests refuse redirects. Authenticated and remote endpoints reserve estimated spend for each application-level attempt, including retries. Redirects followed by the transport are excluded from the ledger.
+
 Notes:
 
 - **Dimensions are fixed per collection.** `EMBED_DIMENSIONS` must equal the model's output size. A wrong size fails loudly on the first call. Switching provider or model on an install that already has collections needs a fresh set: the old vectors are not comparable, and Qdrant fixes the size at creation.
 - **Images, PDFs and audio stay Gemini-only.** Text, observations, reflections and transcripts go through the seam; the asset pipeline (`core/embedder/assets.ts`) still needs `GEMINI_API_KEY`.
-- **Spend tracking is Gemini's.** Only the `gemini` provider is priced by the ledger; a hosted `openai` provider is not priced or capped by dollar amount, only by the per-tick kill switch. The per-tick kill switch applies to every provider.
+- **Estimated spend applies to metered providers.** The per-tick kill switch applies to every provider. OpenClaw also limits hosted attempts across messages and processes using the UTC-day ledger.
 
 ---
 
@@ -296,7 +300,11 @@ For a downstream install (another project's setup script, a dependency checkout 
 scripts/install.sh --settings ~/.claude/settings.json --agent my-agent --link /path/to/worktree
 ```
 
-It runs `pnpm install --frozen-lockfile` and `pnpm build` (skip with `--skip-build`), merges the hooks, then creates or repairs the silo. `--dry-run` reports the hook changes and writes nothing.
+In a checkout, the script runs `pnpm install --frozen-lockfile` and `pnpm build` unless you pass `--skip-build`. From the built package it uses the packaged files directly. It merges the hooks, then creates or repairs the requested silo. `--dry-run` reports the hook changes and writes nothing.
+
+`pnpm build` puts the standalone CLI, watcher and Claude installer in `dist/`. To move them to a machine without the checkout, install the built package's declared dependencies in the extracted package and run its `scripts/install-global.sh`. It links the built launcher into `~/.local/bin` by default. Pass `--prefix DIR` to link it into `DIR/bin`. Keep the extracted package at its installed location. Node 22.13+ and Bash are required. The memory tools use `jq`, and the SessionStart scripts use `python3`.
+
+Use `the-brain index` for the full legacy index and `the-brain reindex --plan` for an offline workspace plan with `WORKSPACE_ROOT` set. The compatibility entry `scripts/index-all.sh` selects those same commands. `the-brain health` reports workspace status with `WORKSPACE_ROOT` set.
 
 **Hook merge** (`scripts/install-hooks.mjs`). Adds `UserPromptSubmit`, `Stop` and `PreCompact` (`auto` and `manual`) to the target `settings.json`. Other settings and other hooks, including other hooks on the same event, are left alone. An entry from an earlier install is recognised by the tail of its command (`claude-code/bin/<script>.sh`), so a moved or renamed checkout has its path rewritten rather than duplicated. The original file is kept once as `settings.json.the-brain.bak`. A file that is not valid JSON is never written.
 
@@ -334,7 +342,9 @@ For a CLI with other flags, set `BRAIN_MODEL_ARGS`, `BRAIN_MODEL_FLAG` and `BRAI
 - **Blue-green transcript rebuilds.** To rebuild the messages collection without downtime: index into a fresh collection with `BRAIN_MESSAGES_COLLECTION=io-messages-v2` and `BRAIN_MESSAGE_INDEX_STATE` pointing somewhere new, then cut over with `scripts/blue-green-swap.sh --new io-messages-v2`. The script is verify-before-destroy: it refuses to drop the old collection unless the new one exists and clears a minimum point count, and without `--confirm` it is a dry run that changes nothing. Always dry-run first.
 - **Snapshots.** `scripts/snapshot-qdrant.sh` plus the matching systemd `.service` and `.timer` units. `scripts/install-timer.sh [--root DIR]` renders the units with your checkout's path, so the checkout can have any name and live anywhere.
 - **Daemon.** `pnpm watch` runs the file watcher for live re-indexing. Two further watchers are opt-in through `BRAIN_WATCH_EXTRAS` (a comma list, or `all`): `media-filer` (OpenClaw inbound media) and `poke-agy`. Neither starts by default. `poke-agy` wakes dormant agy-runtime agents in tmux when a new inbox message arrives; it only considers agents whose `.runtime` file reads `agy`, and it expects the tmux session to be named `agents`. On any other session name it finds no window and silently does nothing.
-- **Watcher as a service.** `scripts/install-watcher.sh [--root DIR] [--extras LIST]` writes a systemd user unit for a checkout at any path and enables it. Extras are off unless named.
+- **Watcher as a service.** `scripts/install-watcher.sh [--root DIR] [--extras LIST]` writes and enables a systemd user unit for the built watcher. Use `--no-enable` to write only the unit. Extras are off unless named.
+- **Workspace watcher.** The supplied systemd unit runs the legacy watcher when `WORKSPACE_ROOT` is unset. To run the workspace watcher, use `WORKSPACE_ROOT=/path/to/workspace pnpm watch --apply --spend` from the checkout.
+- **Stale workspace locks.** A crash or Ctrl+C can leave `workspace-writer.lock` or `embed-spend-ledger.json.lock` in `<paths.local>/brain/index/`, and the workspace watcher will not start in apply mode while either exists. There is no automated recovery yet. Do not delete a lock until every workspace writer is stopped and you have checked the spend ledger, the checkpoints in that directory and the Qdrant contents; if unsure, open an issue.
 - **Gates.** `pnpm check:leaks`, `pnpm check:leaks:self-test` and `pnpm check:licence` guard the published surface. The self-test proves every rule still fires; run it whenever you touch the rule set.
 
 ---

@@ -1356,6 +1356,17 @@ describe("daily spend circuit breaker", () => {
     expect(() => chargeTick(1, 4000, 0.00019)).not.toThrow();
   });
 
+  it("refuses a malformed current-day total without changing the ledger", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const malformed = JSON.stringify({ [today]: { tokens: 1, calls: 1 } });
+    writeFileSync(ledgerPath, malformed, "utf-8");
+    const { chargeTick } = await import("../../core/embedder/gate.js");
+
+    expect(() => chargeTick(1, 4000, 0.00019)).toThrow("invalid current UTC day bucket");
+    expect(require("fs").readFileSync(ledgerPath, "utf-8")).toBe(malformed);
+    expect(existsSync(ledgerPath + ".lock")).toBe(false);
+  });
+
   it("day-bucket isolation: charges attributed to the correct UTC day bucket", async () => {
     process.env.EMBED_DAILY_BUDGET_USD = "100";
     process.env.EMBED_DAILY_HARD_CAP_USD = "200";

@@ -3,7 +3,7 @@
  * or an immutable snapshot against concurrent in-place mutation.
  */
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync,
-  readSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeSync, fsyncSync, type Stats } from 'node:fs';
+  readSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeSync, fsyncSync, linkSync, type Stats } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 
@@ -63,7 +63,7 @@ export function revalidateHeld(fd: number, target: string, requested: string, au
       !sameIdentity(st, lstatSync(target))) fail('WORKSPACE_IDENTITY_CHANGED', 'held target or original authorisation changed');
   return st;
 }
-export function openHeldSync(requested: string, authorise: Authorise, directory = false): { fd: number; target: string } {
+export function openHeldSync(requested: string, authorise: Authorise, directory: boolean | 'either' = false): { fd: number; target: string } {
   assertWorkspacePlatform();
   const target = authorise(requested);
   let fd = openSync('/', constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -71,11 +71,11 @@ export function openHeldSync(requested: string, authorise: Authorise, directory 
     const parts = target.split('/').filter(Boolean);
     for (let i = 0; i < parts.length; i++) {
       const next = openSync(`/proc/self/fd/${fd}/${parts[i]}`, constants.O_RDONLY | constants.O_NOFOLLOW |
-        constants.O_NONBLOCK | (i < parts.length - 1 || directory ? constants.O_DIRECTORY : 0));
+        constants.O_NONBLOCK | (i < parts.length - 1 || directory === true ? constants.O_DIRECTORY : 0));
       const old = fd; fd = next; closeSync(old);
     }
     const st = revalidateHeld(fd, target, requested, authorise);
-    if (directory ? !st.isDirectory() : !st.isFile()) fail('WORKSPACE_FILE_TYPE', 'expected a regular file or directory');
+    if (!(directory !== false && st.isDirectory()) && !(directory !== true && st.isFile())) fail('WORKSPACE_FILE_TYPE', 'expected a regular file or directory');
     return { fd, target };
   } catch (e) { closeSync(fd); throw e; }
 }
@@ -182,5 +182,73 @@ export function atomicDerivedSync(requested: string, bytes: Uint8Array | null, a
     try {
       if (!renamed && owned && entryExists(temp) && sameIdentity(owned, lstatSync(temp))) unlinkSync(temp);
     } finally { closeSync(parentFd); }
+  }
+}
+
+/** Publish a private file in an existing held parent using a create-only link. */
+export function createDerivedSync(requested: string, bytes: Uint8Array, authorise: Authorise): void {
+  const target = authorise(requested);
+  const parent = dirname(target);
+  const authoriseParent: Authorise = path => {
+    if (authorise(requested) !== target) fail('WORKSPACE_IDENTITY_CHANGED', 'create target changed');
+    return canonicalLoose(path);
+  };
+  const { fd: parentFd } = openHeldSync(parent, authoriseParent, true);
+  const destination = `/proc/self/fd/${parentFd}/${target.slice(parent.length + 1)}`;
+  const stage = `/proc/self/fd/${parentFd}/.workspace-${randomUUID()}.tmp`;
+  let stageFd: number | undefined;
+  let owned: Stats | undefined;
+  let published = false;
+  const checkParent = () => revalidateHeld(parentFd, parent, parent, authoriseParent);
+  const checkName = (path: string, info: Stats) => {
+    const named = lstatSync(path);
+    if (!sameIdentity(info, named) || !named.isFile() || (named.mode & 0o777) !== 0o600)
+      fail('WORKSPACE_IDENTITY_CHANGED', 'owned publication inode or mode changed');
+  };
+  const removeStage = (info: Stats) => {
+    checkParent();
+    if (!sameIdentity(info, lstatSync(stage)))
+      fail('WORKSPACE_IDENTITY_CHANGED', 'staging name no longer identifies the owned file');
+    unlinkSync(stage);
+  };
+  try {
+    checkParent();
+    if (entryExists(destination)) fail('WORKSPACE_DESTINATION_EXISTS', 'create-only destination is already occupied');
+    stageFd = openSync(stage, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
+      constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
+    owned = fstatSync(stageFd);
+    checkName(stage, owned);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = writeSync(stageFd, bytes, offset, bytes.length - offset);
+      if (!written) throw new Error('short staging write');
+      offset += written;
+    }
+    fsyncSync(stageFd);
+    checkParent();
+    checkName(stage, owned);
+    try { linkSync(stage, destination); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST')
+        fail('WORKSPACE_DESTINATION_EXISTS', 'create-only destination is already occupied');
+      throw error;
+    }
+    published = true;
+    checkParent();
+    checkName(destination, owned);
+    removeStage(owned);
+    fsyncSync(parentFd);
+    checkParent();
+    checkName(destination, owned);
+  } catch (error) {
+    if (published)
+      throw Object.assign(new WorkspaceError(
+        'WORKSPACE_WRITE_UNCERTAIN', 'file was published but publication could not be confirmed',
+      ), { cause: error });
+    if (owned && entryExists(stage)) removeStage(owned);
+    throw error;
+  } finally {
+    try { if (stageFd !== undefined) closeSync(stageFd); }
+    finally { closeSync(parentFd); }
   }
 }

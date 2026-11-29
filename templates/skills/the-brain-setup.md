@@ -11,11 +11,10 @@ Guide the user through setting up a dedicated agent memory silo for the current 
 
 Run these checks silently. Surface the first one that fails; skip the skill's main flow until the user fixes it.
 
-1. **the-brain repo checked out.** Find it rather than assuming a name: it is the directory holding `cli/index.ts` and `scripts/install.sh`. Check `$BRAIN_ROOT` if set, the current directory and its parents, then the directory a `the-brain` command on `PATH` resolves into (`readlink -f "$(command -v the-brain)"`, two levels up). If none is found, ask the user for the path or tell them to clone `https://github.com/simon-inkie/inkie-the-brain.git` first. Use that path, whatever the directory is called, wherever `<repo>` appears below.
-2. **Build exists.** Expected `<repo>/dist/claude-code/bin/user-prompt-submit.sh`. If missing, run `cd <repo> && pnpm install && node scripts/build.mjs` for them.
-3. **Hooks wired into ~/.claude/settings.json.** Grep for `claude-code/bin/user-prompt-submit.sh` in `~/.claude/settings.json` (match the tail only, since the checkout directory can have any name). If missing, tell the user the permanent install hasn't been done yet. It is a separate one-time step, `<repo>/scripts/install.sh` (idempotent, no prompts; see the README), and NOT part of this skill.
+1. **The Brain CLI installed.** Run `command -v the-brain`. If it is missing, install the app package using its installation instructions and put its launcher on `PATH`. The separately distributed adapter packages require the app CLI for agent setup.
+2. **Claude hooks installed.** Check for `claude-code/bin/user-prompt-submit.sh` in `~/.claude/settings.json`. If it is missing, follow the app package's one-time hook installation instructions. Hook installation is separate from this skill.
 
-If all three pass, continue.
+If both pass, continue.
 
 ## Gather the persona name
 
@@ -46,11 +45,10 @@ Before creating anything:
 
 ## Run the init
 
-From the the-brain repo dir, run:
+Run the installed CLI:
 
 ```bash
-cd <repo>
-pnpm agent init <name> --link <target>
+the-brain agent init <name> --link <target>
 ```
 
 `agent init` never prompts and is safe to re-run. Exit codes: `0` done (created, repaired or already in place), `1` bad arguments, `2` environment problem, `3` the pointer already names a different agent (add `--relink` to repoint it, after confirming with the user).
@@ -89,7 +87,7 @@ Write this back to the user (adapt names to what they chose):
 >
 > Memory will persist across `/compact`, sessions, and even renaming/moving the worktree (the pointer file travels with it).
 >
-> To teach the agent when to search and what to write down, paste `<repo>/templates/RECALL-INSTRUCTIONS.md` into its instruction file (`CLAUDE.md`, `AGENTS.md` or equivalent).
+> To teach the agent when to search and what to write down, paste the installed package’s `templates/RECALL-INSTRUCTIONS.md` into its instruction file (`CLAUDE.md`, `AGENTS.md` or equivalent).
 
 ## Skip / stop conditions
 

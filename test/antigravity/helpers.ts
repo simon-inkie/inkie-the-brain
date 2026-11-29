@@ -19,13 +19,12 @@ export const AGENT = "tagent";
 
 export const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 export const FIXTURES_DIR = join(REPO_ROOT, "test", "fixtures", "agy-workspace");
-const BUILD_CONTEXT_SH = join(
+const MEMORY_TOOLS = join(
   REPO_ROOT,
   "adapters",
   "openclaw",
   "hooks",
   "memory-tools",
-  "build-context.sh",
 );
 const BIN_DIR = join(REPO_ROOT, "adapters", "antigravity", "bin");
 
@@ -56,7 +55,9 @@ export async function setupAgyWorkspace(): Promise<AgyTestEnv> {
   await mkdir(workspaceDir, { recursive: true });
 
   // Real build-context.sh + stubs for its callees
-  await copyFile(BUILD_CONTEXT_SH, join(toolsDir, "build-context.sh"));
+  for (const file of ["build-context.sh", "_era-state.sh", "_era-state.mjs"]) {
+    await copyFile(join(MEMORY_TOOLS, file), join(toolsDir, file));
+  }
   await chmod(join(toolsDir, "build-context.sh"), 0o755);
   await writeFile(join(toolsDir, "_log.sh"), "log() { :; }\n");
   await writeFile(join(toolsDir, "compress-era.sh"), "#!/bin/bash\ntrue\n");
@@ -67,7 +68,7 @@ export async function setupAgyWorkspace(): Promise<AgyTestEnv> {
   const observeInputLog = join(testDir, "observe-input.log");
   await writeFile(
     join(toolsDir, "observe.sh"),
-    `#!/bin/bash\necho "called $@" >> "${observeCallsLog}"\ncat "$2" >> "${observeInputLog}"\n`,
+    `#!/bin/bash\ncat > "${observeInputLog}"\nprintf 'called %s\\n' "$#" >> "${observeCallsLog}"\n`,
   );
   await chmod(join(toolsDir, "observe.sh"), 0o755);
 
@@ -136,6 +137,7 @@ export function runHook(
   script: "pre-invocation.sh" | "on-stop.sh",
   stdin: string,
   env: AgyTestEnv,
+  overrides: NodeJS.ProcessEnv = {},
 ): string {
   return execFileSync("bash", [join(BIN_DIR, script)], {
     input: stdin,
@@ -144,9 +146,12 @@ export function runHook(
       HOME: env.testDir,
       AGENT_NAME: AGENT,
       BRAIN_TOOLS_DIR: env.toolsDir,
+      BRAIN_ENV_FILE: "",
+      EMBED_DRY_RUN: "",
       // HOME is a fresh temp dir, so npx (tsx fallback in bin/) would print
       // update-notifier noise into the captured stderr without this.
       npm_config_update_notifier: "false",
+      ...overrides,
     },
     timeout: 60000,
   }).toString();

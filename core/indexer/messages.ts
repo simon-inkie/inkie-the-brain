@@ -1,3 +1,4 @@
+import { isEmbedDryRun } from "../dry-run.mjs";
 import { readFile, readdir, stat } from "fs/promises";
 import { createReadStream } from "fs";
 import { createInterface } from "readline";
@@ -9,6 +10,14 @@ import { isDryRun, remainingTickBudget, MAX_EMBEDS_PER_TICK } from "../embedder/
 import { ensureCollections, client, getCollectionPointCount } from "../qdrant/client.js";
 import { discoverCCSessions, type DiscoveredSession } from "./cc-session-discovery.js";
 import { writeFileAtomic } from "./atomic-state.js";
+import {
+  ccPointId, chunkPairText, extractTextContent, messagePointId, pairClaudeMessages,
+  type CCPair, type ClaudeMessage, type ContentBlock,
+} from "./session-primitives.js";
+
+export { extractTextContent } from "./session-primitives.js";
+
+const CHUNK_MAX_CHARS = config.chunkMaxTokens * 4;
 
 // --- Types ---
 
@@ -29,13 +38,6 @@ interface MessageLine {
     timestamp?: number;
     [key: string]: unknown;
   };
-}
-
-interface ContentBlock {
-  type: string;
-  text?: string;
-  thinking?: string;
-  [key: string]: unknown;
 }
 
 interface CCSessionState {
@@ -227,22 +229,6 @@ export async function reconcileMessageState(
   return state;
 }
 
-// --- Content extraction ---
-
-export function extractTextContent(content: string | ContentBlock[]): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-
-  const texts: string[] = [];
-  for (const block of content) {
-    if (block.type === "text" && block.text) {
-      texts.push(block.text);
-    }
-    // Skip thinking, toolCall, toolResult, image blocks
-  }
-  return texts.join("\n");
-}
-
 // --- Noise filtering ---
 
 function shouldSkipMessage(role: string, content: string): boolean {
@@ -264,21 +250,6 @@ function hasTextContent(content: string | ContentBlock[]): boolean {
   if (typeof content === "string") return true;
   if (!Array.isArray(content)) return false;
   return content.some((block) => block.type === "text" && block.text);
-}
-
-// --- Point ID ---
-
-function messagePointId(sessionId: string, messageId: string): string {
-  const hash = createHash("sha256")
-    .update(`io-messages:${sessionId}:${messageId}`)
-    .digest("hex");
-  return [
-    hash.slice(0, 8),
-    hash.slice(8, 12),
-    hash.slice(12, 16),
-    hash.slice(16, 20),
-    hash.slice(20, 32),
-  ].join("-");
 }
 
 // --- Session file parsing ---
@@ -342,41 +313,7 @@ function parseSessionFile(
 
 // --- CC conversation pair ---
 
-interface CCPair {
-  pairIndex: number;
-  userContent: string | null;
-  userMessageId: string | null;
-  assistantContent: string | null;
-  assistantMessageId: string | null;
-  timestamp: string;
-  timestampMs: number;
-  /**
-   * Index (into the `lines` array this pair was parsed from) of the LAST line
-   * that contributes to this pair, or null when this pair is not a safe place
-   * to resume from.
-   *
-   * Only null for the trailing user-with-no-response pair: an assistant line
-   * appended later ABSORBS that user into a complete pair, so a resume point
-   * after it would mis-parse the assistant as an orphan and permanently lose
-   * the user half of the pair. Every other pair is final the moment it is
-   * emitted and can never be changed by a later append.
-   */
-  endLineIndex: number | null;
-}
-
-/**
- * @param startPairIndex global index to assign to the first pair emitted.
- *   Non-zero when only the appended SUFFIX of a transcript is being parsed —
- *   pair indices are the identity of a point in Qdrant (ccPointId), so a suffix
- *   parse must continue the numbering, never restart it at 0.
- */
-function parseCCSessionFile(lines: string[], startPairIndex = 0): CCPair[] {
-  const pairs: CCPair[] = [];
-  let currentUser:
-    | { content: string; id: string; timestamp: string; timestampMs: number; lineIndex: number }
-    | null = null;
-  let pairIndex = startPairIndex;
-
+function* readClaudeMessages(lines: string[]): Generator<ClaudeMessage> {
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
     const line = lines[lineIndex];
     if (!line.trim()) continue;
@@ -388,7 +325,7 @@ function parseCCSessionFile(lines: string[], startPairIndex = 0): CCPair[] {
       continue;
     }
 
-    const type = parsed.type as string;
+    const type = parsed.type;
     if (type !== "user" && type !== "assistant") continue;
 
     const msg = parsed.message as { role: string; content: string | ContentBlock[] } | undefined;
@@ -406,123 +343,11 @@ function parseCCSessionFile(lines: string[], startPairIndex = 0): CCPair[] {
     if (shouldSkipMessage(msg.role, content)) continue;
 
     const timestampStr = (parsed.timestamp as string) || new Date().toISOString();
-    const timestampMs = new Date(timestampStr).getTime();
-
-    if (type === "user") {
-      // Flush previous user if it had no assistant response. A NEW user line
-      // closes it for good, so it IS a safe resume point — and the boundary is
-      // the old user's own line, not this one.
-      if (currentUser) {
-        pairs.push({
-          pairIndex: pairIndex++,
-          userContent: currentUser.content,
-          userMessageId: currentUser.id,
-          assistantContent: null,
-          assistantMessageId: null,
-          timestamp: currentUser.timestamp,
-          timestampMs: currentUser.timestampMs,
-          endLineIndex: currentUser.lineIndex,
-        });
-      }
-      currentUser = {
-        content,
-        id: (parsed.uuid as string) || (parsed.promptId as string) || "",
-        timestamp: timestampStr,
-        timestampMs,
-        lineIndex,
-      };
-    } else if (type === "assistant") {
-      if (currentUser) {
-        pairs.push({
-          pairIndex: pairIndex++,
-          userContent: currentUser.content,
-          userMessageId: currentUser.id,
-          assistantContent: content,
-          assistantMessageId: (parsed.uuid as string) || "",
-          timestamp: currentUser.timestamp,
-          timestampMs: currentUser.timestampMs,
-          endLineIndex: lineIndex,
-        });
-        currentUser = null;
-      } else {
-        // Orphan assistant (e.g. after /compact)
-        pairs.push({
-          pairIndex: pairIndex++,
-          userContent: null,
-          userMessageId: null,
-          assistantContent: content,
-          assistantMessageId: (parsed.uuid as string) || "",
-          timestamp: timestampStr,
-          timestampMs,
-          endLineIndex: lineIndex,
-        });
-      }
-    }
+    yield {
+      type, content, timestampStr, timestampMs: new Date(timestampStr).getTime(), lineIndex,
+      id: (parsed.uuid as string) || (type === "user" ? (parsed.promptId as string) || "" : ""),
+    };
   }
-
-  // Flush trailing user with no response. NOT a resume point — see endLineIndex.
-  if (currentUser) {
-    pairs.push({
-      pairIndex: pairIndex++,
-      userContent: currentUser.content,
-      userMessageId: currentUser.id,
-      assistantContent: null,
-      assistantMessageId: null,
-      timestamp: currentUser.timestamp,
-      timestampMs: currentUser.timestampMs,
-      endLineIndex: null,
-    });
-  }
-
-  return pairs;
-}
-
-function ccPairToText(pair: CCPair): string {
-  const parts: string[] = [];
-  if (pair.userContent) parts.push(`[User] ${pair.userContent}`);
-  if (pair.assistantContent) parts.push(`[Assistant] ${pair.assistantContent}`);
-  return parts.join("\n\n");
-}
-
-function ccPointId(projectDir: string, sessionId: string, pairIndex: number, chunk: number): string {
-  const hash = createHash("sha256")
-    .update(`io-messages:cc:${projectDir}/${sessionId}:pair-${pairIndex}:chunk-${chunk}`)
-    .digest("hex");
-  return [
-    hash.slice(0, 8),
-    hash.slice(8, 12),
-    hash.slice(12, 16),
-    hash.slice(16, 20),
-    hash.slice(20, 32),
-  ].join("-");
-}
-
-const CHUNK_MAX_CHARS = config.chunkMaxTokens * 4;
-
-function chunkPairText(pair: CCPair): string[] {
-  const text = ccPairToText(pair);
-  if (text.length <= CHUNK_MAX_CHARS) return [text];
-
-  // Split long text, keeping user prefix on each chunk
-  const userPrefix = pair.userContent ? `[User] ${pair.userContent}\n\n` : "";
-  const assistantText = pair.assistantContent || "";
-
-  if (userPrefix.length >= CHUNK_MAX_CHARS) {
-    // User message itself exceeds limit — split it standalone
-    const chunks: string[] = [];
-    for (let i = 0; i < text.length; i += CHUNK_MAX_CHARS) {
-      chunks.push(text.slice(i, i + CHUNK_MAX_CHARS));
-    }
-    return chunks;
-  }
-
-  const available = CHUNK_MAX_CHARS - userPrefix.length;
-  const chunks: string[] = [];
-  for (let i = 0; i < assistantText.length; i += available) {
-    const slice = assistantText.slice(i, i + available);
-    chunks.push(`${userPrefix}[Assistant] ${slice}`);
-  }
-  return chunks;
 }
 
 interface CCParseResult {
@@ -545,7 +370,7 @@ function toParseResult(
   basePairIndex: number,
   fullRead: boolean,
 ): CCParseResult {
-  const pairs = parseCCSessionFile(lines, basePairIndex);
+  const pairs = pairClaudeMessages(readClaudeMessages(lines), basePairIndex);
   return { pairs, basePairIndex, totalPairs: basePairIndex + pairs.length, fullRead, lines, starts };
 }
 
@@ -733,7 +558,7 @@ async function indexCCSession(
 
   if (fullReEmbed) {
     // Delete all existing points for this session, then embed from scratch.
-    if (process.env.EMBED_DRY_RUN !== "true") {
+    if (!isEmbedDryRun(process.env.EMBED_DRY_RUN)) {
       await client.delete(config.collections.messages, {
         wait: true,
         filter: { must: [{ key: "source", match: { value: sourceValue } }] },
@@ -822,7 +647,7 @@ async function indexCCSession(
   // Sizing the work to the budget means chargeTick never has to throw here, and
   // a pair can never be split across ticks (boundaries intact by construction,
   // not by a downstream repair). Whatever does not fit rolls to the next tick.
-  const chunkedPairs = pairsToEmbed.map((pair) => ({ pair, chunks: chunkPairText(pair) }));
+  const chunkedPairs = pairsToEmbed.map((pair) => ({ pair, chunks: chunkPairText(pair, CHUNK_MAX_CHARS) }));
 
   const budget = remainingTickBudget();
   const selected: { pair: CCPair; chunks: string[] }[] = [];
@@ -862,16 +687,11 @@ async function indexCCSession(
     }
   }
 
-  // Batch embed
-  const allVectors: number[][] = [];
-  for (let i = 0; i < allChunks.length; i += batchSize) {
-    const batch = allChunks.slice(i, i + batchSize).map((c) => c.text);
-    const vectors = await embedTexts(batch, "RETRIEVAL_DOCUMENT");
-    allVectors.push(...vectors);
-    if (i + batchSize < allChunks.length) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
+  // Reserve hosted attempts for the whole selected prefix and retain provider pacing.
+  const allVectors = await embedTexts(allChunks.map((c) => c.text), "RETRIEVAL_DOCUMENT", {
+    groupSize: batchSize,
+    pauseBetweenGroupsMs: 100,
+  });
 
   // Build points
   const points = allChunks.map((c, i) => ({
@@ -896,7 +716,7 @@ async function indexCCSession(
   }));
 
   // Upsert in batches (skip when dry-run)
-  if (process.env.EMBED_DRY_RUN !== "true") {
+  if (!isEmbedDryRun(process.env.EMBED_DRY_RUN)) {
     for (let i = 0; i < points.length; i += batchSize) {
       const batch = points.slice(i, i + batchSize);
       await client.upsert(collection, { wait: true, points: batch });
@@ -981,16 +801,10 @@ export async function indexSessionFile(
     return { indexed: 0, skipped: 0 };
   }
 
-  // Batch embed
+  // Reserve hosted attempts for the whole session before dispatch.
   const texts = messages.map((m) => m.content);
   const batchSize = 100;
-  const allVectors: number[][] = [];
-
-  for (let i = 0; i < texts.length; i += batchSize) {
-    const batch = texts.slice(i, i + batchSize);
-    const vectors = await embedTexts(batch, "RETRIEVAL_DOCUMENT");
-    allVectors.push(...vectors);
-  }
+  const allVectors = await embedTexts(texts, "RETRIEVAL_DOCUMENT", { groupSize: batchSize });
 
   // Build points and upsert
   const collection = config.collections.messages;

@@ -19,17 +19,15 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=@BRAIN_ROOT@
-ExecStart="@PNPM@" watch
+# Validate the entry before Node follows a substituted symlink.
+ExecStart=:/bin/bash -c 'entry="$2"; parent="$(dirname -- "$entry")"; if [ ! -f "$entry" ] || [ -L "$entry" ] || [ "$(cd -P -- "$parent" && pwd -P)" != "$parent" ]; then echo "the-brain: built watcher missing or invalid at $entry" >&2; exit 2; fi; launcher="$(dirname -- "$parent")/scripts/watcher-env.js"; launcher_parent="$(dirname -- "$launcher")"; if [ ! -f "$launcher" ] || [ -L "$launcher" ] || [ "$(cd -P -- "$launcher_parent" && pwd -P)" != "$launcher_parent" ]; then echo "the-brain: watcher env launcher missing or invalid at $launcher" >&2; exit 2; fi; node="$1"; shift 2; exec "$node" "$launcher" "$entry" "$@"' watcher "@NODE@" "@WATCHER@"
 Restart=on-failure
 RestartSec=5
 # Optional watchers beyond the main file watcher: media-filer, poke-agy, all.
 # Empty means none. See core/watch-extras.ts.
-Environment=BRAIN_WATCH_EXTRAS=@WATCH_EXTRAS@
-# Both optional (the leading '-'), so a missing file is not a start failure.
-# Listed legacy-first: systemd lets a later file override an earlier one, so
-# ~/.the-brain/.env (the documented location) wins where both exist.
-EnvironmentFile=-%h/io-data/.env
-EnvironmentFile=-%h/.the-brain/.env
+Environment=BRAIN_WATCH_EXTRAS_DEFAULT=@WATCH_EXTRAS@
+# The launcher applies the shared env-file selection and precedence rules.
+# Dry-run stays enabled when inherited or enabled by any eligible file.
 
 [Install]
 WantedBy=default.target

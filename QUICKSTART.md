@@ -10,7 +10,7 @@ If you'd rather have an AI install it for you, see the **🤖 Install with AI** 
 
 | Requirement | Why | Check |
 |---|---|---|
-| **Node 22+** | Runtime for hooks, MCP server, CLI | `node --version` |
+| **Node 22.13+** | Runtime for hooks, MCP server, CLI | `node --version` |
 | **pnpm 9 or 10** | Package manager | `pnpm --version`. Install with `corepack enable && corepack prepare pnpm@9.15.0 --activate` |
 | **Docker** (or a **Qdrant Cloud** account) | Vector store | `docker --version` |
 | **A model CLI** | The memory loop (observe, reflect, compress) calls it. This is the CLI your agent runtime already uses, `claude` by default. No separate key; it runs on your existing model CLI and its plan. | `claude --version` |
